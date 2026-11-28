@@ -4405,14 +4405,15 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 
 /* Row actions: `+` attaches the path and `…` opens the row menu. Both are
    children of the row, so the row's own hover, selected and focus rules keep
-   working on the container it became. */
+   working on the container it became. `> button` on purpose: the popover is a
+   child too, and an unscoped rule centred the menu's items on themselves. */
 .tree-row-main { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 0; font: inherit; letter-spacing: 0; text-transform: none; color: inherit; text-align: left; background: none; border: 0; }
 .tree-row-main:hover:not(:disabled) { color: inherit; }
 .tree-row-actions { display: flex; align-items: center; gap: 1px; flex: none; opacity: .5; }
 .tree-row:hover .tree-row-actions, .tree-row:focus-within .tree-row-actions, .tree-row.is-selected .tree-row-actions { opacity: 1; }
-.tree-row-actions button { display: inline-flex; align-items: center; justify-content: center; width: 20px; min-height: 0; padding: 0; font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--muted); background: none; border: 0; border-radius: var(--radius-chip); }
-.tree-row-actions button:hover:not(:disabled) { color: var(--ink); }
-.tree-row-actions .settings-icon { width: 14px; height: 14px; }
+.tree-row-actions > button { display: inline-flex; align-items: center; justify-content: center; width: 20px; min-height: 0; padding: 0; font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--muted); background: none; border: 0; border-radius: var(--radius-chip); }
+.tree-row-actions > button:hover:not(:disabled) { color: var(--ink); }
+.tree-row-actions > button .settings-icon { width: 14px; height: 14px; }
 .tree-row-more { line-height: 1; }
 
 /* The row menu hangs off its own trigger the way the composer menus do, left
