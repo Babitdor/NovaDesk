@@ -1,4 +1,5 @@
 import { AttachmentMenu, type AttachmentKind } from './AttachmentMenu'
+import { AttachmentChip } from './AttachmentChip'
 import { SketchDialog } from './SketchDialog'
 import { PersonalityPicker } from './PersonalityPicker'
 import { ApprovalPicker } from './ApprovalPicker'
@@ -14,7 +15,7 @@ import { CrewPortrait } from './CrewPortrait'
 import { VOICE_SHORTCUT_LABEL, MicRecorder, voiceInstalled, voiceTranscribe, voiceTranscribeService } from '../lib/voice'
 import { errorText, pickAttachments, pickAttachmentFolder } from '../lib/ipc'
 import { loadDrafts, saveDraft } from '../lib/drafts'
-import { attachmentPrompt, type AttachmentRequest } from '../lib/attachments'
+import { attachmentPrompt, isSketch, type Attachment, type AttachmentRequest } from '../lib/attachments'
 
 type Props = {
   chatId: string
@@ -100,11 +101,28 @@ export function Composer({
     const current = draftsRef.current[chatId] ?? ''
     setDraftFor(chatId, current.trim() ? current.trimEnd() + ' ' + text : text)
   }
+  /// Attachments live beside the draft, not inside it: the chips above the input
+  /// are this list, and `attachmentPrompt` folds them back into the text at the
+  /// moment it is sent. The draft store keeps text only, so a kept draft comes
+  /// back without its chips.
+  const [attached, setAttached] = useState<Record<string, Attachment[]>>({})
+  const attachedRef = useRef(attached)
+  const writeAttached = useCallback((next: Record<string, Attachment[]>) => {
+    attachedRef.current = next
+    setAttached(next)
+  }, [])
   const addPaths = useCallback((target: string, paths: string[]) => {
-    if (!paths.length) return
-    setDraftFor(target, attachmentPrompt(draftsRef.current[target] ?? '', paths))
+    const known = attachedRef.current[target] ?? []
+    const added = paths.filter((path) => !known.some((entry) => entry.path === path))
+      .map((path) => ({ path, sketch: isSketch(path) }))
+    if (!added.length) return
+    writeAttached({ ...attachedRef.current, [target]: [...known, ...added] })
     if (currentChat.current === target) input.current?.focus()
-  }, [setDraftFor])
+  }, [writeAttached])
+  const detach = (target: string, path: string) => writeAttached({
+    ...attachedRef.current,
+    [target]: (attachedRef.current[target] ?? []).filter((entry) => entry.path !== path),
+  })
   const lastAttachment = useRef('')
   useEffect(() => {
     if (!attachmentRequest || lastAttachment.current === attachmentRequest.nonce) return
@@ -113,7 +131,9 @@ export function Composer({
   }, [attachmentRequest, addPaths])
   const [attachError, setAttachError] = useState('')
   const [attaching, setAttaching] = useState(false)
-  const [sketch, setSketch] = useState<{chatId:string; root:string} | null>(null)
+  /// `edit` reopens a saved sketch for a redraw; the dialog paints it back as
+  /// the underlay and attaching replaces it in the tray.
+  const [sketch, setSketch] = useState<{chatId:string; root:string; edit?:string} | null>(null)
   const attach = async (kind: AttachmentKind) => {
     if (kind === 'project') { onBrowseFiles(); return }
     if (kind === 'sketch') { if (workspaceRoot) setSketch({chatId, root:workspaceRoot}); return }
@@ -316,9 +336,13 @@ export function Composer({
       input.current?.focus()
       return
     }
-    if (!text || ((busy || disabled) && !text.startsWith('/'))) return
-    if (onSend(text)) {
+    // A slash command takes no paths, so they stay in the tray for the next real
+    // prompt; anything else leaves as one line of text.
+    const paths = text.startsWith('/') ? [] : (attachedRef.current[chatId] ?? []).map((entry) => entry.path)
+    if ((!text && !paths.length) || ((busy || disabled) && !text.startsWith('/'))) return
+    if (onSend(attachmentPrompt(text, paths))) {
       setDraft('')
+      if (paths.length) writeAttached({ ...attachedRef.current, [chatId]: [] })
       closeMenu()
     }
   }
@@ -327,8 +351,21 @@ export function Composer({
     <div ref={composer} className="composer" onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) closeMenu()
     }}>
-      {sketch && <SketchDialog root={sketch.root} onClose={() => setSketch(null)}
-        onAttach={path => { addPaths(sketch.chatId, [path]); setSketch(null) }} />}
+      {sketch && <SketchDialog root={sketch.root} edit={sketch.edit} onClose={() => setSketch(null)}
+        onAttach={path => {
+          // A redraw is a new PNG beside the old one, so the chip it replaces has
+          // to go; the earlier drawing stays on disk, untouched.
+          if (sketch.edit) detach(sketch.chatId, sketch.edit)
+          addPaths(sketch.chatId, [path])
+          setSketch(null)
+        }} />}
+      {(attached[chatId] ?? []).length > 0 && <ul className="composer-attachments" aria-label="Attachments">
+        {(attached[chatId] ?? []).map(item => <AttachmentChip key={item.path} item={item}
+          onEdit={item.sketch && workspaceRoot
+            ? () => setSketch({ chatId, root: workspaceRoot, edit: item.path })
+            : undefined}
+          onRemove={() => detach(chatId, item.path)} />)}
+      </ul>}
       {modelOpen && <ModelPicker key={modelRole ?? 'default'} id={modelId} anchor={composer} agent={pickerAgent} model={pickerModel} effort={pickerEffort}
         team={crew === 'team' ? {role:teamModelRole, onRole:setTeamModelRole} : undefined}
         recent={recentModels} configured={configuredModels} hasHistory={modelRole ? false : hasHistory}

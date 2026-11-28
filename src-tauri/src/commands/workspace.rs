@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use tauri::{AppHandle, Manager, State};
@@ -521,9 +521,219 @@ fn search(guard: &WorkspaceGuard, needle: &str) -> Vec<DirEntry> {
     found
 }
 
+/// A row's name, checked before the filesystem sees it: the tree hands over
+/// whatever was typed, and a separator would silently mean "one level down".
+fn entry_name(name: &str) -> Result<&str, AppError> {
+    let name = name.trim();
+    if name.contains(['/', '\\', '\0']) {
+        return Err(AppError::Io(
+            "A name cannot contain a path separator.".into(),
+        ));
+    }
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(AppError::Io("A name cannot be empty or a dot path.".into()));
+    }
+    Ok(name)
+}
+
+/// Where a new row lands, resolved for writing before anything is created: a
+/// `..` in the folder argument cannot leave the workspace, and a folder that is
+/// gone is `NotFound` rather than a half-built tree someone has to clean up.
+fn new_entry(
+    guard: &WorkspaceGuard,
+    folder: &str,
+    name: &str,
+) -> Result<(String, PathBuf), AppError> {
+    let name = entry_name(name)?;
+    let relative = if folder.is_empty() {
+        name.to_string()
+    } else {
+        format!("{folder}/{name}")
+    };
+    Ok((relative.clone(), guard.resolve_for_write(&relative)?))
+}
+
+fn already_exists() -> AppError {
+    AppError::Io("An entry with that name already exists.".into())
+}
+
+/// `create_new` is the no-overwrite rule: a name that is already taken is an
+/// error, not a silently emptied file.
+fn create_file_in(guard: &WorkspaceGuard, folder: &str, name: &str) -> Result<String, AppError> {
+    let (relative, target) = new_entry(guard, folder, name)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => already_exists(),
+            _ => AppError::from_io(error, &target),
+        })?;
+    Ok(relative)
+}
+
+fn create_folder_in(guard: &WorkspaceGuard, folder: &str, name: &str) -> Result<String, AppError> {
+    let (relative, target) = new_entry(guard, folder, name)?;
+    std::fs::create_dir(&target).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => already_exists(),
+        _ => AppError::from_io(error, &target),
+    })?;
+    Ok(relative)
+}
+
+/// Renames one entry in place. The new value is a name, not a path: moving is a
+/// different operation, and nothing in the tree asks for it.
+fn rename_in(guard: &WorkspaceGuard, path: &str, name: &str) -> Result<String, AppError> {
+    let name = entry_name(name)?;
+    let from = guard.resolve(path)?;
+    let parent = guard.display_relative(
+        from.parent()
+            .ok_or_else(|| AppError::PathEscape(path.to_string()))?,
+    );
+    let relative = if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    };
+    let to = guard.resolve_for_write(&relative)?;
+    // `fs::rename` replaces an existing file on Unix and refuses on Windows, so
+    // the collision is checked here to mean one thing on both. A case-only
+    // change still collides on a case-insensitive filesystem, which is the OS's
+    // own rule and not worth second-guessing.
+    if to != from && to.exists() {
+        return Err(already_exists());
+    }
+    std::fs::rename(&from, &to).map_err(|error| AppError::from_io(error, &to))?;
+    Ok(relative)
+}
+
+fn delete_in(guard: &WorkspaceGuard, path: &str) -> Result<(), AppError> {
+    let target = guard.resolve(path)?;
+    // No row addresses the workspace itself, and `resolve("")` would hand back
+    // the folder the whole app is pointed at.
+    if target == guard.root() {
+        return Err(AppError::PathEscape(path.to_string()));
+    }
+    // shortcut: `metadata` follows a link, so a directory link inside the
+    // workspace is emptied rather than unlinked. Upgrade with `symlink_metadata`
+    // if a workspace ever holds links to folders it does not own.
+    let meta = std::fs::metadata(&target).map_err(|error| AppError::from_io(error, &target))?;
+    if meta.is_dir() {
+        std::fs::remove_dir_all(&target)
+    } else {
+        std::fs::remove_file(&target)
+    }
+    .map_err(|error| AppError::from_io(error, &target))
+}
+
+#[tauri::command]
+pub async fn create_file(
+    folder: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let guard = state.require_guard().await?;
+    create_file_in(&guard, &folder, &name)
+}
+
+#[tauri::command]
+pub async fn create_folder(
+    folder: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let guard = state.require_guard().await?;
+    create_folder_in(&guard, &folder, &name)
+}
+
+#[tauri::command]
+pub async fn rename_path(
+    path: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let guard = state.require_guard().await?;
+    rename_in(&guard, &path, &name)
+}
+
+#[tauri::command]
+pub async fn delete_path(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    let guard = state.require_guard().await?;
+    delete_in(&guard, &path)
+}
+
+/// Reveal and Open hand the OS one absolute path: the file manager and the app
+/// registry belong to it. This is `open_link`'s rule for URLs, including where
+/// `explorer.exe` actually lives, so the app spawns a system program one way.
+fn system(program: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    let path = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(format!("{program}.exe"));
+    #[cfg(not(windows))]
+    let path = PathBuf::from(format!("/usr/bin/{program}"));
+    let mut command = tokio::process::Command::new(path);
+    // A launcher writes nothing and should not own a console, which on Windows
+    // would flash a window for as long as the OS takes to answer.
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    command
+}
+
+#[tauri::command]
+pub async fn reveal_path(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    let guard = state.require_guard().await?;
+    let target = guard.resolve(&path)?;
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = system("explorer");
+        // Explorer's own syntax: `/select,` is glued to the path, one argument.
+        command.arg(format!("/select,{}", target.display()));
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = system("open");
+        command.arg("-R").arg(&target);
+        command
+    };
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut command = {
+        // No portable "select this file": open the folder that holds it.
+        let mut command = system("xdg-open");
+        command.arg(target.parent().unwrap_or(&target));
+        command
+    };
+    command
+        .spawn()
+        .map_err(|error| AppError::Spawn(error.to_string()))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_path(path: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    let guard = state.require_guard().await?;
+    let target = guard.resolve(&path)?;
+    #[cfg(windows)]
+    let mut command = system("explorer");
+    #[cfg(target_os = "macos")]
+    let mut command = system("open");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut command = system("xdg-open");
+    command
+        .arg(&target)
+        .spawn()
+        .map_err(|error| AppError::Spawn(error.to_string()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{base64, save_sketch_png, save_text, search, MAX_READ_BYTES};
+    use super::{
+        base64, create_file_in, create_folder_in, delete_in, entry_name, rename_in,
+        save_sketch_png, save_text, search, MAX_READ_BYTES,
+    };
     use crate::{error::AppError, testtmp::TempDir, workspace::WorkspaceGuard};
 
     #[test]
@@ -653,5 +863,83 @@ mod tests {
         let found: Vec<String> = search(&guard, "ts").into_iter().map(|e| e.path).collect();
         assert_eq!(found, ["src/app.ts", "src/deep/Helper.TSX"]);
         assert_eq!(search(&guard, "readme")[0].path, "README.md");
+    }
+
+    #[test]
+    fn a_row_name_is_one_segment() {
+        for bad in ["", "   ", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(entry_name(bad).is_err(), "{bad:?} should be refused");
+        }
+        // Whitespace around a name is the user's, not part of the name.
+        assert_eq!(entry_name("  a.ts ").unwrap(), "a.ts");
+    }
+
+    #[test]
+    fn rows_can_be_created_renamed_and_deleted() {
+        let tmp = TempDir::new("row-actions");
+        std::fs::create_dir(tmp.path().join("src")).unwrap();
+        let guard = WorkspaceGuard::new(tmp.path()).unwrap();
+
+        let file = create_file_in(&guard, "src", "a.ts").unwrap();
+        assert_eq!(file, "src/a.ts");
+        assert!(guard.resolve(&file).unwrap().is_file());
+        assert_eq!(create_folder_in(&guard, "", "docs").unwrap(), "docs");
+        assert!(guard.resolve("docs").unwrap().is_dir());
+
+        // A name that is taken is refused, never emptied or replaced.
+        std::fs::write(tmp.path().join("src/a.ts"), "keep").unwrap();
+        assert!(matches!(
+            create_file_in(&guard, "src", "a.ts"),
+            Err(AppError::Io(_))
+        ));
+        assert!(create_folder_in(&guard, "", "docs").is_err());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("src/a.ts")).unwrap(),
+            "keep"
+        );
+
+        let renamed = rename_in(&guard, &file, "b.ts").unwrap();
+        assert_eq!(renamed, "src/b.ts");
+        assert!(!tmp.path().join("src/a.ts").exists());
+        assert!(tmp.path().join("src/b.ts").exists());
+        // Renaming onto a name that exists is refused and changes nothing.
+        create_file_in(&guard, "src", "c.ts").unwrap();
+        assert!(matches!(
+            rename_in(&guard, "src/b.ts", "c.ts"),
+            Err(AppError::Io(_))
+        ));
+        assert!(tmp.path().join("src/b.ts").exists());
+        assert!(tmp.path().join("src/c.ts").exists());
+
+        delete_in(&guard, &renamed).unwrap();
+        assert!(!tmp.path().join("src/b.ts").exists());
+        // A folder goes with everything in it, which is why the pane confirms first.
+        std::fs::write(tmp.path().join("docs/deep.txt"), "x").unwrap();
+        delete_in(&guard, "docs").unwrap();
+        assert!(!tmp.path().join("docs").exists());
+    }
+
+    #[test]
+    fn row_actions_cannot_reach_outside_the_workspace() {
+        let tmp = TempDir::new("row-escape");
+        std::fs::create_dir(tmp.path().join("inner")).unwrap();
+        std::fs::write(tmp.path().join("secret"), "keep").unwrap();
+        let guard = WorkspaceGuard::new(tmp.path().join("inner")).unwrap();
+
+        assert!(matches!(
+            create_file_in(&guard, "..", "x"),
+            Err(AppError::PathEscape(_))
+        ));
+        assert!(matches!(
+            rename_in(&guard, "../secret", "x"),
+            Err(AppError::PathEscape(_))
+        ));
+        assert!(matches!(
+            delete_in(&guard, "../secret"),
+            Err(AppError::PathEscape(_))
+        ));
+        // The workspace itself is not a row: there is nothing to delete.
+        assert!(delete_in(&guard, "").is_err());
+        assert_eq!(std::fs::read(tmp.path().join("secret")).unwrap(), b"keep");
     }
 }

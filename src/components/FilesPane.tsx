@@ -2,9 +2,14 @@ import { SettingsIcon } from './SettingsRows'
 import { useEffect, useState, type KeyboardEvent } from 'react'
 
 import type { DirEntry, WorkspaceInfo } from '../lib/events'
-import { searchFiles } from '../lib/ipc'
+import { absolutePath, parentOf, rekeyPath } from '../lib/files'
+import {
+  createFile, createFolder, deletePath, errorText, openPath, renamePath, revealPath, searchFiles,
+} from '../lib/ipc'
 import { iconOf } from '../lib/preview'
+import type { FileAction } from './FileRowMenu'
 import { FileTree } from './FileTree'
+import { NameDialog, type NameRequest } from './NameDialog'
 import { PreviewPanel } from './PreviewPanel'
 
 type Props = {
@@ -37,6 +42,16 @@ export function FilesPane({ workspace, open, onAttach }: Props) {
   const [query, setQuery] = useState<string | null>(null)
   const [hits, setHits] = useState<DirEntry[]>([])
   const [hit, setHit] = useState(0)
+  /// Bumped after an operation that changed the tree on disk. `moved` carries
+  /// the one that was a rename, because the tree keys its open branches by path.
+  const [revision, setRevision] = useState(0)
+  const [moved, setMoved] = useState<{ from: string; to: string } | null>(null)
+  /// The dialog on screen, if any: a name to type, or a delete to confirm.
+  const [pending, setPending] = useState<NameRequest | null>(null)
+  /// One line of feedback — "Copied src/a.ts", or what an operation answered
+  /// with. The pane has no other slot for it, and a silently failed delete is
+  /// the one thing worse than a refused one.
+  const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null)
   // A new request is a new nonce, so asking for the path already on screen still
   // counts as an ask. Derived from the last request rather than from a ref: this
   // runs during render too, and a ref read there is what React forbids.
@@ -115,6 +130,70 @@ export function FilesPane({ workspace, open, onAttach }: Props) {
 
   if (!workspace) return <p className="hint">Open a folder to browse it.</p>
 
+  /// Every row menu item ends here: this is the only place that knows the tabs,
+  /// the preview and the tree's cached listings.
+  const act = (action: FileAction, row: DirEntry) => {
+    setMessage(null)
+    if (action === 'newFile' || action === 'newFolder' || action === 'rename' || action === 'delete') {
+      setPending({ kind: action, path: row.path, name: row.name, isDir: row.isDir })
+      return
+    }
+    if (action === 'copyPath') {
+      // The OS clipboard, which the app already uses for copying answers: the
+      // absolute path is what a terminal or an address bar can take.
+      navigator.clipboard.writeText(absolutePath(workspace.root, row.path)).then(
+        () => setMessage({ text: `Copied ${row.path || workspace.name}`, bad: false }),
+        (err) => setMessage({ text: errorText(err), bad: true }),
+      )
+      return
+    }
+    // Reveal and Open hand the path to the OS; there is nothing to report back
+    // unless the process never started.
+    const call = action === 'reveal' ? revealPath : openPath
+    call(row.path).catch((err) => setMessage({ text: errorText(err), bad: true }))
+  }
+
+  /// Runs one operation, then keeps the pane honest about it: a rename
+  /// re-points the tabs that named the old path, a delete closes the tabs that
+  /// named the removed one, and either way the tree re-reads what it had listed.
+  const settle = async (request: NameRequest, name: string) => {
+    setMessage(null)
+    try {
+      if (request.kind === 'rename') {
+        const from = request.path
+        const to = await renamePath(from, name)
+        setTabs((known) => known.map((tab) => ({ ...tab, path: rekeyPath(tab.path, from, to) })))
+        setShown((path) => (path === null ? null : rekeyPath(path, from, to)))
+        setRequest((last) => (last ? { ...last, path: rekeyPath(last.path, from, to) } : last))
+        setMoved({ from, to })
+      } else if (request.kind === 'delete') {
+        const gone = request.path
+        await deletePath(gone)
+        const removed = (path: string) => path === gone || path.startsWith(`${gone}/`)
+        setTabs((known) => known.filter((tab) => !removed(tab.path)))
+        // A draft on the removed file is not worth asking about: the only thing
+        // it could be saved to is gone.
+        if (shown !== null && removed(shown)) {
+          setShown(null)
+          setRequest(null)
+          setView('tree')
+          setDirty(false)
+        }
+        setMoved(null)
+      } else {
+        // A folder names itself, a file stands beside itself — which is what
+        // "New File" on a file row means everywhere else too.
+        const folder = request.isDir ? request.path : parentOf(request.path)
+        if (request.kind === 'newFile') openTab(await createFile(folder, name), false)
+        else await createFolder(folder, name)
+        setMoved(null)
+      }
+      setRevision((value) => value + 1)
+    } catch (err) {
+      setMessage({ text: errorText(err), bad: true })
+    }
+  }
+
   const onKeyDown = (event: KeyboardEvent) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p') {
       event.preventDefault()
@@ -140,6 +219,14 @@ export function FilesPane({ workspace, open, onAttach }: Props) {
           <SettingsIcon name="attach" />{showingFile ? (dirty ? 'Attach saved file' : 'Attach file') : 'Attach folder'}
         </button>
       </div>
+      {message && (
+        <p className={message.bad ? 'files-message is-bad' : 'files-message'} role="status">{message.text}</p>
+      )}
+      {/* The dialog is a modal, so where it sits in the tree does not matter. */}
+      {pending && (
+        <NameDialog request={pending} onCancel={() => setPending(null)}
+          onConfirm={(name) => { const request = pending; setPending(null); void settle(request, name) }} />
+      )}
       {tabs.length > 0 && (
         <div className="file-tabs" role="tablist" aria-label="Open files">
           {tabs.map((tab) => (
@@ -181,6 +268,10 @@ export function FilesPane({ workspace, open, onAttach }: Props) {
           selected={shown}
           onSelectFile={(path) => openTab(path, false)}
           reveal={reveal}
+          onAttach={onAttach}
+          onAction={act}
+          revision={revision}
+          moved={moved}
         />
       </div>
 

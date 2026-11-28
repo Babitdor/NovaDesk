@@ -20,6 +20,18 @@ export const listDir = (path: string) => invoke<DirEntry[]>('list_dir', { path }
 /// the pane pays one call instead of one per folder.
 export const searchFiles = (query: string) => invoke<DirEntry[]>('search_files', { query })
 
+/// The row menu's file operations. Each resolves inside the workspace through
+/// `WorkspaceGuard` on the Rust side, so the pane passes the same relative paths
+/// the tree already uses; `create_file` and `create_folder` answer with the new
+/// path, `rename_path` with the renamed one.
+export const createFile = (folder: string, name: string) => invoke<string>('create_file', { folder, name })
+export const createFolder = (folder: string, name: string) => invoke<string>('create_folder', { folder, name })
+export const renamePath = (path: string, name: string) => invoke<string>('rename_path', { path, name })
+export const deletePath = (path: string) => invoke<void>('delete_path', { path })
+/// Handed to the OS, which owns the file manager and the app registry.
+export const revealPath = (path: string) => invoke<void>('reveal_path', { path })
+export const openPath = (path: string) => invoke<void>('open_path', { path })
+
 export const saveFile = (path: string, root: string, expected: string, content: string) =>
   invoke<void>('save_file', { path, root, expected, content })
 

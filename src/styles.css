@@ -1495,6 +1495,99 @@ code {
   border-radius: var(--radius-chip);
 }
 
+/* Attachments ride above the input as chips: the thing, what it is, and the two
+   moves it allows. A hairline on the ground keeps the tray from reading as a
+   second input. */
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attachment-chip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(300px, 100%);
+  padding: 4px 5px 4px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-chip);
+  background: var(--ground);
+}
+
+.attachment-chip-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--wash);
+  color: var(--muted);
+}
+
+.attachment-chip-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.attachment-chip-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.attachment-chip-name,
+.attachment-chip-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.attachment-chip-meta {
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.composer .attachment-chip-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  transition: color var(--ease-state), background var(--ease-state);
+}
+
+.composer .attachment-chip-action:hover,
+.composer .attachment-chip-action:focus-visible {
+  color: var(--ink);
+  background: var(--wash);
+}
+
+.composer .attachment-chip-action svg {
+  width: 14px;
+  height: 14px;
+}
+
 .composer .model-trigger {
   display: flex;
   align-items: center;
@@ -4309,3 +4402,46 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
 
 .sketch-dialog :is(input, select) { color:var(--ink); background:var(--ground); border:1px solid var(--line); }
+
+/* Row actions: `+` attaches the path and `…` opens the row menu. Both are
+   children of the row, so the row's own hover, selected and focus rules keep
+   working on the container it became. */
+.tree-row-main { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 0; font: inherit; letter-spacing: 0; text-transform: none; color: inherit; text-align: left; background: none; border: 0; }
+.tree-row-main:hover:not(:disabled) { color: inherit; }
+.tree-row-actions { display: flex; align-items: center; gap: 1px; flex: none; opacity: .5; }
+.tree-row:hover .tree-row-actions, .tree-row:focus-within .tree-row-actions, .tree-row.is-selected .tree-row-actions { opacity: 1; }
+.tree-row-actions button { display: inline-flex; align-items: center; justify-content: center; width: 20px; min-height: 0; padding: 0; font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--muted); background: none; border: 0; border-radius: var(--radius-chip); }
+.tree-row-actions button:hover:not(:disabled) { color: var(--ink); }
+.tree-row-actions .settings-icon { width: 14px; height: 14px; }
+.tree-row-more { line-height: 1; }
+
+/* The row menu hangs off its own trigger the way the composer menus do; the
+   anchor name is per row, set inline by FileRowMenu. */
+.tree-row-menu { position: fixed; inset: auto; right: anchor(right); top: calc(anchor(bottom) + 4px); margin: 0; width: 200px; padding: 4px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: 0 10px 28px rgb(0 0 0 / 24%); }
+.tree-row-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 5px 7px; font-size: 12px; letter-spacing: 0; text-align: left; text-transform: none; color: inherit; background: transparent; border: 1px solid transparent; border-radius: var(--radius-chip); }
+.tree-row-menu button[data-danger] { color: var(--proof-ink); }
+.tree-row-menu .settings-icon { width: 14px; height: 14px; color: var(--muted); }
+.tree-row-menu button[data-danger] .settings-icon { color: inherit; }
+@media (hover: hover) {
+  .tree-row-menu button:hover { color: var(--ink); background: var(--wash); border-color: var(--line); }
+  .tree-row-menu button[data-danger]:hover { color: var(--proof-ink); }
+}
+
+/* One dialog for New File, New Folder, Rename and Delete: a name field or a
+   confirmation, never both. */
+.file-dialog { width: min(360px, calc(100vw - 32px)); margin: auto; padding: 16px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: 0 16px 48px rgb(0 0 0 / 32%); }
+.file-dialog::backdrop { background: rgb(0 0 0 / 50%); }
+.file-dialog h2 { margin: 0 0 12px; font: 500 13px/1.3 var(--f-mono); letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+.file-dialog-field { display: grid; gap: 4px; }
+.file-dialog-field > span { color: var(--muted); font-size: 11px; }
+.file-dialog-field input { min-height: 32px; padding: 6px 8px; font: 12px var(--f-mono); letter-spacing: 0; color: var(--ink); background: var(--ground); border: 1px solid var(--line); border-radius: var(--radius-chip); outline: none; }
+.file-dialog-field input:focus { border-color: var(--accent); }
+.file-dialog-warning { margin: 0; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
+.file-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.file-dialog-actions button { min-height: 32px; padding: 6px 10px; font-size: 11px; letter-spacing: 0; text-transform: none; border-radius: var(--radius-chip); }
+.file-dialog-actions button[data-danger] { color: var(--proof-ink); border-color: var(--proof-ink); }
+
+/* The pane's one line of feedback: what was copied, or what was refused. */
+.files-message { margin: 0; padding: 4px 10px; font-size: 11px; color: var(--muted); }
+.files-message.is-bad { color: var(--proof-ink); }
+

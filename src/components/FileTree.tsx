@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { DirEntry } from '../lib/events'
+import { rekeyPath } from '../lib/files'
 import { errorText, listDir } from '../lib/ipc'
 import { iconOf } from '../lib/preview'
+import { FileRowMenu, type FileAction } from './FileRowMenu'
+import { SettingsIcon } from './SettingsRows'
 
 type Props = {
   selected: string | null
@@ -10,6 +13,16 @@ type Props = {
   /// A folder the pane wants opened, from a breadcrumb: expanding the path to it
   /// is what makes the crumbs navigation rather than a label.
   reveal?: { path: string; nonce: number } | null
+  /// A row's `+`: the same call the pane's own attach bar makes, for one path.
+  onAttach: (paths: string[]) => void
+  /// A row's menu. The pane runs it, because it owns the tabs an operation has
+  /// to move or close.
+  onAction: (action: FileAction, row: DirEntry) => void
+  /// Bumped after an operation that changed the tree on disk. `moved` says the
+  /// change was a rename, which has to re-key the open branches: this tree's
+  /// state is keyed by path.
+  revision: number
+  moved?: { from: string; to: string } | null
 }
 
 type Row = DirEntry & { depth: number }
@@ -20,16 +33,24 @@ type Row = DirEntry & { depth: number }
 ///
 /// Folders load once, on first expand, so opening a big repo costs one `list_dir`
 /// per level the user actually looked at.
-export function FileTree({ selected, onSelectFile, reveal }: Props) {
+export function FileTree({ selected, onSelectFile, reveal, onAttach, onAction, revision, moved }: Props) {
   const [dirs, setDirs] = useState<Record<string, DirEntry[]>>({})
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [cursor, setCursor] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /// The revision whose re-keys have been applied, which is adjusted while
+  /// rendering rather than in an effect: see the block after the reveal effect.
+  const [applied, setApplied] = useState(revision)
   const loading = useRef(new Set<string>())
-  const cursorRow = useRef<HTMLButtonElement>(null)
+  const cursorRow = useRef<HTMLDivElement>(null)
+  // The cursor row's menu trigger, so Shift+F10 can open it without the tree
+  // having to know how a popover works.
+  const cursorMenu = useRef<HTMLButtonElement>(null)
 
-  const load = useCallback((path: string) => {
-    if (loading.current.has(path)) return
+  /// `force` is for a folder that is already listed: an operation changed it on
+  /// disk, and the once-per-expand rule is about clicks, not about refreshes.
+  const load = useCallback((path: string, force = false) => {
+    if (loading.current.has(path) && !force) return
     loading.current.add(path)
     listDir(path).then(
       (entries) => setDirs((known) => ({ ...known, [path]: entries })),
@@ -66,6 +87,33 @@ export function FileTree({ selected, onSelectFile, reveal }: Props) {
     setCursor(reveal.path)
   }, [reveal, load])
 
+  // This tree's state is keyed by path, so a rename is applied to those keys
+  // while rendering, the way the pane resets a view from a prop: an effect would
+  // paint one frame of a folder that is no longer there, and the branch would
+  // look like it had closed. The re-read below is the side effect, so that one
+  // belongs in an effect.
+  if (revision !== applied) {
+    setApplied(revision)
+    if (moved) {
+      const rekey = (path: string) => rekeyPath(path, moved.from, moved.to)
+      setOpen((known) => Object.fromEntries(Object.entries(known).map(([path, value]) => [rekey(path), value])))
+      setDirs((known) => Object.fromEntries(Object.entries(known).map(([path, entries]) => [rekey(path), entries])))
+      setCursor((path) => (path === null ? null : rekey(path)))
+    }
+  }
+
+  // Every folder already listed is re-read, not the whole tree: an operation can
+  // change a name in a folder the reader has since closed, and its cached
+  // listing would still point at the old path.
+  const reloaded = useRef(revision)
+  useEffect(() => {
+    if (reloaded.current === revision) return
+    reloaded.current = revision
+    // The root is listed from the first load and never appears in `open`, so
+    // walking the cached listings covers it.
+    for (const path of Object.keys(dirs)) load(path, true)
+  }, [revision, dirs, load])
+
   useEffect(() => {
     cursorRow.current?.scrollIntoView({ block: 'nearest' })
   }, [cursor])
@@ -100,10 +148,18 @@ export function FileTree({ selected, onSelectFile, reveal }: Props) {
   }
 
   // VS Code's tree keys: up and down move, right opens or enters, left closes or
-  // goes to the parent, Enter acts. Prevented entries never reach the button's
-  // own Enter handling, which would fire the click a second time.
+  // goes to the parent, Enter acts. Everything handled here is prevented, or the
+  // name button's own Enter would fire the click a second time.
   const onKeyDown = (event: KeyboardEvent) => {
     const row = rows[at]
+    // The keyboard way to a row's menu, as in every file manager: Shift+F10 or
+    // the context-menu key opens the popover the `…` button opens.
+    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+      if (!row) return
+      event.preventDefault()
+      cursorMenu.current?.click()
+      return
+    }
     const keys: Record<string, () => void> = {
       ArrowDown: () => step(1),
       ArrowUp: () => step(-1),
@@ -140,9 +196,8 @@ export function FileTree({ selected, onSelectFile, reveal }: Props) {
         {rows.map((row) => {
           const isCursor = row.path === cursor
           return (
-            <button
+            <div
               key={row.path}
-              type="button"
               role="treeitem"
               aria-level={row.depth + 1}
               aria-expanded={row.isDir ? !!open[row.path] : undefined}
@@ -151,13 +206,24 @@ export function FileTree({ selected, onSelectFile, reveal }: Props) {
               ref={isCursor ? cursorRow : undefined}
               className={row.path === selected ? 'tree-row is-selected' : 'tree-row'}
               style={{ paddingLeft: `${8 + row.depth * 14}px` }}
-              onClick={() => activate(row)}
             >
-              <span className="tree-icon" data-icon={row.isDir ? undefined : iconOf(row.path)}>
-                {row.isDir ? (open[row.path] ? '▾' : '▸') : '▪'}
-              </span>
-              <span className="tree-name">{row.name}</span>
-            </button>
+              {/* The name is its own button because the row now holds two more,
+                  and a button inside a button is not valid HTML. */}
+              <button type="button" className="tree-row-main" tabIndex={-1} onClick={() => activate(row)}>
+                <span className="tree-icon" data-icon={row.isDir ? undefined : iconOf(row.path)}>
+                  {row.isDir ? (open[row.path] ? '▾' : '▸') : '▪'}
+                </span>
+                <span className="tree-name">{row.name}</span>
+              </button>
+              <div className="tree-row-actions">
+                <button type="button" className="ghost" tabIndex={-1} title="Add this path to the prompt"
+                  aria-label={`Attach ${row.name}`} onClick={() => onAttach([row.path])}>
+                  <SettingsIcon name="plus" />
+                </button>
+                <FileRowMenu name={row.name} buttonRef={isCursor ? cursorMenu : undefined}
+                  onAction={(action) => onAction(action, row)} />
+              </div>
+            </div>
           )
         })}
       </div>

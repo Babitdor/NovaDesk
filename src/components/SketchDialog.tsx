@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { errorText, saveSketch } from '../lib/ipc'
+import { errorText, readFileDataUrl, saveSketch } from '../lib/ipc'
 
 type Point = {x:number; y:number}
 type Tool = 'pencil' | 'rectangle' | 'line' | 'text'
 type Shape = {tool:Tool; points:Point[]; color:string; width:number; text:string}
 const WIDTH=1000, HEIGHT=600
 
-export function SketchDialog({root,onAttach,onClose}: {root:string;onAttach:(path:string)=>void;onClose:()=>void}) {
+/// `edit` reopens a sketch that was already attached: its pixels become the
+/// underlay and attaching writes a new PNG, since the shapes are long gone.
+export function SketchDialog({root,edit,onAttach,onClose}: {root:string;edit?:string;onAttach:(path:string)=>void;onClose:()=>void}) {
   const dialog=useRef<HTMLDialogElement>(null)
   const canvas=useRef<HTMLCanvasElement>(null)
   const [shapes,setShapes]=useState<Shape[]>([])
@@ -26,6 +28,11 @@ export function SketchDialog({root,onAttach,onClose}: {root:string;onAttach:(pat
   const [discard,setDiscard]=useState(false)
   const [windowClosing,setWindowClosing]=useState(false)
   const allowClose=useRef(false)
+  /// The redraw base, and whether the canvas is ready to be saved: a sketch
+  /// with no new shape is not worth writing, an underlay that has not decoded is
+  /// not worth losing.
+  const underlay=useRef<HTMLImageElement|null>(null)
+  const [loaded,setLoaded]=useState(!edit)
   const commit=(next:Shape[])=> {latest.current=next;setShapes(next)}
   const checkpoint=()=> {const snapshot=latest.current;setHistory(previous=>[...previous,snapshot])}
   const undo=()=> {
@@ -54,6 +61,7 @@ export function SketchDialog({root,onAttach,onClose}: {root:string;onAttach:(pat
     if(!node||!context)return
     context.fillStyle='#ffffff'
     context.fillRect(0,0,WIDTH,HEIGHT)
+    if(underlay.current)context.drawImage(underlay.current,0,0,WIDTH,HEIGHT)
     context.lineCap='round'
     context.lineJoin='round'
     for(const shape of latest.current) {
@@ -81,8 +89,31 @@ export function SketchDialog({root,onAttach,onClose}: {root:string;onAttach:(pat
       context.moveTo(cursor.x,cursor.y-7);context.lineTo(cursor.x,cursor.y+7);context.stroke()
     }
   },[cursor,focused])
-  useLayoutEffect(()=>paint(true),[shapes,paint])
+  useLayoutEffect(()=>paint(true),[shapes,paint,loaded])
   useLayoutEffect(()=> {dialog.current?.showModal()},[])
+  // The underlay is loaded once per dialog: `paint` reads it through a ref, so
+  // the repaint comes from the layout effect above, not from here.
+  useEffect(()=> {
+    if(!edit)return
+    let stale=false
+    void readFileDataUrl(edit).then(url=>new Promise<HTMLImageElement>((done,fail)=>{
+      const image=new Image()
+      image.onload=()=>done(image)
+      image.onerror=fail
+      image.src=url
+    })).then(image=> {
+      if(stale)return
+      underlay.current=image
+      setLoaded(true)
+    }).catch(err=> {
+      // A sketch that will not decode is still editable: the redraw simply has
+      // no base, and attaching writes what was drawn here.
+      if(stale)return
+      setError(errorText(err))
+      setLoaded(true)
+    })
+    return()=> {stale=true}
+  },[edit])
   useEffect(()=> {
     let stale=false,off:(()=>void)|undefined
     void getCurrentWindow().onCloseRequested(event=> {
@@ -112,8 +143,8 @@ export function SketchDialog({root,onAttach,onClose}: {root:string;onAttach:(pat
   }
   return <dialog ref={dialog} className="sketch-dialog" aria-labelledby="sketch-title"
     onCancel={event=>{event.preventDefault();requestClose()}}>
-    <header><h2 id="sketch-title">Sketch or mockup</h2><button type="button" className="ghost" onClick={requestClose} disabled={saving}>Cancel</button></header>
-    <fieldset className="sketch-tools" disabled={saving}>
+    <header><h2 id="sketch-title">{edit?'Edit sketch or mockup':'Sketch or mockup'}</h2><button type="button" className="ghost" onClick={requestClose} disabled={saving}>Cancel</button></header>
+    <fieldset className="sketch-tools" disabled={saving||!loaded}>
       <legend className="sr-only">Drawing tools</legend>
       <div role="group" aria-label="Drawing tool">{(['pencil','rectangle','line','text'] as const).map(item=><button type="button" key={item}
         aria-pressed={tool===item} onClick={()=>{active.current=null;setTool(item)}}>{item[0].toUpperCase()+item.slice(1)}</button>)}</div>
@@ -162,7 +193,7 @@ export function SketchDialog({root,onAttach,onClose}: {root:string;onAttach:(pat
       }}>Discard</button>
     </>:<>
       <span>Saved as a PNG in .nova/attachments when attached.</span>
-      <button type="button" className="send" disabled={saving||!shapes.length} onClick={()=>void attach()}>{saving?'Attaching…':'Attach drawing'}</button>
+      <button type="button" className="send" disabled={saving||!loaded||!shapes.length} onClick={()=>void attach()}>{saving?'Attaching…':edit?'Attach redraw':'Attach drawing'}</button>
     </>}</footer>
   </dialog>
 }
