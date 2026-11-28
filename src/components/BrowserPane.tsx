@@ -37,6 +37,7 @@ export function BrowserPane({ active, target }: {
   const [url, setUrl] = useState('')
   const [loaded, setLoaded] = useState<string | null>(null)
   const [found, setFound] = useState<string[] | null>(null)
+  const [covered, setCovered] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
@@ -114,11 +115,22 @@ export function BrowserPane({ active, target }: {
     return () => { stale = true }
   }, [active, loaded, found])
 
+  // Native children ignore DOM top layers, including drawing dialogs and menus.
+  useEffect(() => {
+    if (!active || !loaded) return
+    const sync = () => setCovered(Boolean(document.querySelector('dialog:modal, [popover]:popover-open')))
+    const observer = new MutationObserver(sync)
+    observer.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['open']})
+    document.addEventListener('toggle', sync, true)
+    sync()
+    return () => { observer.disconnect(); document.removeEventListener('toggle', sync, true) }
+  }, [active, loaded])
+
   // The tab strip hides panes with CSS; a native child needs telling, or it keeps
   // painting over whatever tab is actually open.
   useEffect(() => {
     if (!loaded) return
-    if (!active) {
+    if (!active || covered) {
       void browserVisibility(false).catch(() => {})
       return
     }
@@ -129,7 +141,7 @@ export function BrowserPane({ active, target }: {
       if (!stale) return browserVisibility(true)
     }).catch(() => {})
     return () => { stale = true }
-  }, [active, box, loaded])
+  }, [active, box, loaded, covered])
 
   // A resize moves the pane without moving any DOM the child knows about.
   useEffect(() => {

@@ -354,6 +354,26 @@ try {
   await pageEval(`window.__TAURI_INTERNALS__.invoke('set_approval_mode', {mode:'standard'})`)
   console.log('Four approval modes, Plan backend boundary, view-rail keyboard navigation, agents focus, Escape and click-through passed.')
 
+  await pageEval(`document.querySelector('.view-tabs [aria-label="Preview"]:not([aria-selected="true"])')?.click()`)
+  await waitFor(`document.querySelector('.browser-stage').getBoundingClientRect().width>10`, 'Preview pane did not open')
+  await call('open_browser', {url})
+  const nativeBrowserPage=await eventually(async()=> {
+    const all=await(await fetch('http://127.0.0.1:'+debugPort+'/json/list')).json()
+    const target=all.find(target=>target.url.startsWith(url))
+    assert.ok(target?.webSocketDebuggerUrl)
+    return target.webSocketDebuggerUrl
+  },'Native browser debugger missing')
+  await clickControl('.composer-attach')
+  await eventually(async()=>assert.equal(await evaluate(nativeBrowserPage,'document.visibilityState'),'hidden'),'Native browser obscured the attachment menu')
+  await clickControl('.attachment-menu [data-kind="sketch"]')
+  await waitFor(`Boolean(document.querySelector('.sketch-dialog:modal'))`, 'Canvas did not open over Preview')
+  assert.equal(await evaluate(nativeBrowserPage,'document.visibilityState'),'hidden','Native browser obscured the canvas')
+  await call('open_browser',{url},/Close the open menu or dialog/)
+  await pageEval(`document.querySelector('.sketch-dialog header button').click()`)
+  await eventually(async()=>assert.equal(await evaluate(nativeBrowserPage,'document.visibilityState'),'visible'),'Native browser did not resume after the dialog closed')
+  assert.equal((await call('read_browser')).title, 'Fixture /', 'Overlay dismissed the browser page')
+  console.log('Native browser hides for menus/dialogs, rejects obscured opens, and restores its page.')
+
   // Chromium may attempt style attributes while replacing editable text. Those
   // remain blocked; this regression checks admission of generated stylesheets.
   const observeStyles = `window.__styleBlocks = []; document.addEventListener('securitypolicyviolation', (event) => window.__styleBlocks.push({ directive:event.effectiveDirective, uri:event.blockedURI, source:event.sourceFile, line:event.lineNumber }))`
@@ -427,7 +447,7 @@ try {
     await writeFile(join(workspace, 'docs', 'next.md'), '# NEXT_MARKER\nSecond file.\n')
     await pageEval(observeStyles)
     await call('open_file', { path:'csp.ts' })
-    await waitFor(`Boolean(document.querySelector('.cm-line'))`, 'Packaged editor did not render')
+    await waitFor(`document.querySelector('.cm-content')?.textContent.includes('const value0') && Boolean(document.querySelector('.cm-line'))`, 'Packaged editor did not render the requested file')
     const layout = await pageEval(`(() => { const scroller = document.querySelector('.cm-scroller'); const line = document.querySelector('.cm-line'); return {
       scroller:getComputedStyle(scroller).display, gutters:getComputedStyle(document.querySelector('.cm-gutters')).display,
       top:line.getBoundingClientRect().top, bottom:scroller.getBoundingClientRect().bottom, blocked:window.__styleBlocks

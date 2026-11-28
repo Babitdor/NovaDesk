@@ -1045,7 +1045,7 @@ export default function App() {
       }
       if (name !== 'open_browser') return tasks(name, args)
       if (typeof args.url !== 'string') throw new Error('url is required')
-      if (settings || browserOpening.current) throw new Error('The browser pane is busy. Try again.')
+      if (settings || browserOpening.current || document.querySelector('dialog:modal, [popover]:popover-open')) throw new Error('The browser pane is busy. Close the open menu or dialog and try again.')
       browserOpening.current = true
       try {
         const url = args.url
