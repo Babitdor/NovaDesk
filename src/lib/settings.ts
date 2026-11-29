@@ -587,13 +587,19 @@ export const BOOT_KEY = 'nova.boot'
 export function bootHint(preferences: Preferences, light: boolean, accent: string): string {
   const theme = findTheme(preferences)
   const colors = theme?.colors ?? {}
-  const pick = (keys: string[]) => fromTheme(colors, keys) ?? ''
+  // Reads the same table applyAppearance walks, so the two cannot drift: a token
+  // re-keyed or given a derivation there reaches the curtain without a second
+  // list to keep in step. A derivation is a CSS value string, so it travels too.
+  const pick = (token: string) => {
+    const spec = TOKENS.find((entry) => entry.token === token)
+    return fromTheme(colors, spec?.keys ?? []) ?? (theme ? spec?.derive ?? '' : '')
+  }
   return JSON.stringify({
     appearance: preferences.appearance,
     mode: theme ? (light ? 'light' : 'dark') : '',
-    ground: pick(['editor.background', 'sideBar.background']),
-    ink: pick(['editor.foreground', 'foreground']),
-    muted: pick(['sideBar.foreground', 'editorLineNumber.foreground']),
+    ground: pick('--ground'),
+    ink: pick('--ink'),
+    muted: pick('--muted'),
     accent,
   })
 }
@@ -649,7 +655,9 @@ export function applyAppearance(preferences: Preferences, systemLight: boolean) 
 
   // The curtain in index.html paints before this module can load, so it reads
   // this hint instead of importing the palette. Storage can be denied: the
-  // curtain then keeps its own colours rather than failing the launch.
+  // curtain then keeps its own colours rather than failing the launch. All three
+  // windows call this with the same preferences, so whichever writes last writes
+  // the same hint - a window-only appearance would be the thing to change here.
   try { localStorage.setItem(BOOT_KEY, bootHint(preferences, light, color)) } catch { /* no storage, no hint */ }
 }
 

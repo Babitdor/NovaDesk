@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { bootHint, clampInterfaceSize, clampSpeechSpeed, migratePreferences } from './settings.ts'
+import { BOOT_KEY, bootHint, clampInterfaceSize, clampSpeechSpeed, migratePreferences } from './settings.ts'
 
 /// A blob written by the version that shipped before this one: no `spec`, no
 /// projects, no General or Schedules preferences at all.
@@ -210,6 +210,21 @@ test('the boot hint carries an installed theme mode, ground, ink and accent', ()
     muted: '#5d5347',
     accent: '#9a6b3f',
   })
+})
+
+test('the boot hint is stored under the key index.html reads', () => {
+  // The same literal is written by the inline script, which no test can import;
+  // a rename here without one there would leave the curtain on its old palette.
+  assert.equal(BOOT_KEY, 'nova.boot')
+})
+
+test('a theme without a sidebar foreground derives its muted line like the app does', () => {
+  const theme = { id: 'import:bare', title: 'Bare', mode: 'dark' as const, colors: { 'editor.background': '#101010', 'editor.foreground': '#eeeeee' } }
+  const hint = JSON.parse(bootHint({ ...migratePreferences({}), themeId: 'import:bare', themes: [theme] }, false, '#ff0000'))
+  // Same table the token loop walks, so the curtain cannot fall behind it.
+  assert.equal(hint.muted, 'color-mix(in oklab, var(--ink) 70%, transparent)')
+  assert.equal(hint.ground, '#101010')
+  assert.equal(hint.ink, '#eeeeee')
 })
 
 test('with no theme installed the hint leaves the palette to styles.css', () => {

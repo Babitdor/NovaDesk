@@ -98,19 +98,27 @@ body,
    before this sheet arrives; from here on it wears the theme - the same ground,
    ink and accent the window opens on, so lifting it is a fade rather than a cut.
    An imported theme's own colours reach it as inline overrides written by the
-   hint script in index.html. */
+   hint script in index.html.
+
+   The gradient is built from the ground alone - lifted at the centre, darkened
+   at the rim - because mixing toward the ink flips its light source in a light
+   palette, where the ink is the dark end. It keeps the same shape either way.
+   Every var() carries a fallback: without one, a host that never set --ground
+   makes the declaration invalid at computed-value time and the curtain paints
+   transparent, which is a white flash rather than a themed one. */
 #boot {
-  background: radial-gradient(120% 80% at 50% 32%,
-    color-mix(in oklab, var(--ground) 88%, var(--ink)) 0%,
-    var(--ground) 60%,
-    color-mix(in oklab, var(--ground) 92%, var(--ink)) 100%);
-  color: var(--ink);
-  font-family: var(--f-disp);
+  background-color: #050a2a;
+  background-image: radial-gradient(120% 80% at 50% 32%,
+    color-mix(in oklab, var(--ground, #030e3e) 82%, white) 0%,
+    var(--ground, #030e3e) 56%,
+    color-mix(in oklab, var(--ground, #030e3e) 88%, black) 100%);
+  color: var(--ink, #f6e9da);
+  font-family: var(--f-disp, ui-serif, Georgia, serif);
 }
-#boot .boot-hint { color: var(--muted); font-family: var(--f-mono); }
-#boot .boot-logo { box-shadow: 0 18px 46px color-mix(in oklab, var(--ink) 26%, transparent); }
-#boot .boot-bar { background: color-mix(in oklab, var(--ink) 18%, transparent); }
-#boot .boot-bar i { background: var(--accent); }
+#boot .boot-hint { color: var(--muted, #9fb0e6); font-family: var(--f-mono, ui-monospace, monospace); }
+#boot .boot-logo { box-shadow: 0 18px 46px rgb(0 0 0 / 0.3); }
+#boot .boot-bar { background: color-mix(in oklab, var(--ink, #fad9b6) 18%, transparent); }
+#boot .boot-bar i { background: var(--accent, #f7b98a); }
 
 /* Browser surfaces belong to the palette too: nothing here ships a default. */
 ::selection {
