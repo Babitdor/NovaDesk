@@ -94,6 +94,24 @@ body,
   background: var(--ground);
 }
 
+/* The boot curtain in index.html carries a hardcoded palette so it can paint
+   before this sheet arrives; from here on it wears the theme - the same ground,
+   ink and accent the window opens on, so lifting it is a fade rather than a cut.
+   An imported theme's own colours reach it as inline overrides written by the
+   hint script in index.html. */
+#boot {
+  background: radial-gradient(120% 80% at 50% 32%,
+    color-mix(in oklab, var(--ground) 88%, var(--ink)) 0%,
+    var(--ground) 60%,
+    color-mix(in oklab, var(--ground) 92%, var(--ink)) 100%);
+  color: var(--ink);
+  font-family: var(--f-disp);
+}
+#boot .boot-hint { color: var(--muted); font-family: var(--f-mono); }
+#boot .boot-logo { box-shadow: 0 18px 46px color-mix(in oklab, var(--ink) 26%, transparent); }
+#boot .boot-bar { background: color-mix(in oklab, var(--ink) 18%, transparent); }
+#boot .boot-bar i { background: var(--accent); }
+
 /* Browser surfaces belong to the palette too: nothing here ships a default. */
 ::selection {
   background: var(--accent);

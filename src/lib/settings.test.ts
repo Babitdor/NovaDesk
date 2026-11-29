@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { clampInterfaceSize, clampSpeechSpeed, migratePreferences } from './settings.ts'
+import { bootHint, clampInterfaceSize, clampSpeechSpeed, migratePreferences } from './settings.ts'
 
 /// A blob written by the version that shipped before this one: no `spec`, no
 /// projects, no General or Schedules preferences at all.
@@ -198,4 +198,28 @@ test('migrating approval preferences removes the legacy widening flag', () => {
   const migrated = migratePreferences({autoApprove:true, approvalMode:'standard'})
   assert.equal(migrated.approvalMode, 'standard')
   assert.equal('autoApprove' in migrated, false)
+})
+
+test('the boot hint carries an installed theme mode, ground, ink and accent', () => {
+  const hint = JSON.parse(bootHint({ ...migratePreferences({}), themeId: 'preset:parchment' }, true, '#9a6b3f'))
+  assert.deepEqual(hint, {
+    appearance: 'system',
+    mode: 'light',
+    ground: '#f6efe3',
+    ink: '#2b2620',
+    muted: '#5d5347',
+    accent: '#9a6b3f',
+  })
+})
+
+test('with no theme installed the hint leaves the palette to styles.css', () => {
+  const hint = JSON.parse(bootHint({ ...migratePreferences({}), appearance: 'light' }, true, '#f7b98a'))
+  // No mode: the curtain follows `appearance` and re-resolves it against the OS
+  // on every launch, because a system preference read at save time goes stale.
+  assert.equal(hint.mode, '')
+  assert.equal(hint.ground, '')
+  assert.equal(hint.ink, '')
+  assert.equal(hint.muted, '')
+  assert.equal(hint.appearance, 'light')
+  assert.equal(hint.accent, '#f7b98a')
 })

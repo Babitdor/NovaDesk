@@ -578,6 +578,26 @@ export function findTheme(preferences: Preferences): ColorTheme | undefined {
   return [...PRESETS, ...preferences.themes].find(({ id }) => id === preferences.themeId)
 }
 
+/// What index.html's boot curtain needs before this module can load: which
+/// appearance to paint, and the overrides when a colour theme supplies its own
+/// palette. The built-in palettes stay in styles.css, so an untouched install
+/// stores no colours at all - only the mode and the accent the user picked.
+export const BOOT_KEY = 'nova.boot'
+
+export function bootHint(preferences: Preferences, light: boolean, accent: string): string {
+  const theme = findTheme(preferences)
+  const colors = theme?.colors ?? {}
+  const pick = (keys: string[]) => fromTheme(colors, keys) ?? ''
+  return JSON.stringify({
+    appearance: preferences.appearance,
+    mode: theme ? (light ? 'light' : 'dark') : '',
+    ground: pick(['editor.background', 'sideBar.background']),
+    ink: pick(['editor.foreground', 'foreground']),
+    muted: pick(['sideBar.foreground', 'editorLineNumber.foreground']),
+    accent,
+  })
+}
+
 export function applyAppearance(preferences: Preferences, systemLight: boolean) {
   const root = document.documentElement
   const theme = findTheme(preferences)
@@ -626,6 +646,11 @@ export function applyAppearance(preferences: Preferences, systemLight: boolean) 
     root.style.removeProperty('zoom')
     root.dataset.zoom = 'fallback'
   }
+
+  // The curtain in index.html paints before this module can load, so it reads
+  // this hint instead of importing the palette. Storage can be denied: the
+  // curtain then keeps its own colours rather than failing the launch.
+  try { localStorage.setItem(BOOT_KEY, bootHint(preferences, light, color)) } catch { /* no storage, no hint */ }
 }
 
 function supportsZoom(): boolean {

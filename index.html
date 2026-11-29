@@ -14,6 +14,25 @@
       fonts and the first React commit, or the window opens on an empty plate. It is
       removed by src/main.tsx once a frame is actually on screen.
     -->
+    <!--
+      The palette below is a first-paint guess (the OS scheme). The app's own look
+      comes from styles.css, which cannot be imported here: the curtain has to be
+      able to paint before any module loads. So src/lib/settings.ts leaves what it
+      painted in one storage key, and this reads it back. With no key - a first
+      launch - the OS scheme stands in.
+    -->
+    <script>
+      try {
+        const hint = JSON.parse(localStorage.getItem('nova.boot') || '{}')
+        const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+        const mode = hint.mode || (hint.appearance === 'light' || hint.appearance === 'dark' ? hint.appearance : system)
+        const root = document.documentElement
+        root.dataset.appearance = mode
+        for (const name of ['ground', 'ink', 'muted', 'accent']) {
+          if (hint[name]) root.style.setProperty('--' + name, hint[name])
+        }
+      } catch { /* storage denied: the curtain keeps its own palette */ }
+    </script>
     <style>
       html, body { margin: 0; height: 100%; background: #050a2a; }
       #boot {
@@ -48,6 +67,8 @@
       .boot-bar i { display: block; width: 40%; height: 100%; background: #f7b98a; animation: boot-bar 1.25s ease-in-out infinite; }
       @keyframes boot-breathe { 0%, 100% { opacity: 0.65; transform: scale(0.94); } 50% { opacity: 1; transform: scale(1); } }
       @keyframes boot-bar { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+      /* The light guess, until styles.css lands: the themed rules there win once
+         the sheet is in, so this only covers the first paint. */
       @media (prefers-color-scheme: light) {
         html, body { background: #fad9b6; }
         #boot { background: radial-gradient(120% 80% at 50% 32%, #fff3e4 0%, #fad9b6 55%, #f0c39a 100%); color: #3a2418; }
