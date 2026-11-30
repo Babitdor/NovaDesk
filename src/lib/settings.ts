@@ -1,4 +1,6 @@
 import { migrateApprovalMode, type ApprovalMode } from './approval.ts'
+import { DEFAULT_COUNCIL, migrateCouncil, type CouncilSettings } from './council.ts'
+import { defaultCompression, migrateCompression, type Compression } from './compression.ts'
 import type { CrewRole } from './crew'
 // The extension is required by `node --test`, which strips types without
 // resolving extensionless specifiers; everything else here is bundled by Vite.
@@ -168,6 +170,8 @@ export type TeamPreferences = {
   stageTimeoutMin: number
   /// Roles included in the pipeline; the final reporter is always included.
   roles: Partial<Record<CrewRole, boolean>>
+  /// The defaults for a task that has Council turned on.
+  council: CouncilSettings
 }
 
 export type Preferences = {
@@ -249,6 +253,10 @@ export type Preferences = {
   /// answers a question on the user's behalf.
   approvalMode: ApprovalMode
   approvalMigrationNotice: boolean
+
+  // --- Replies --------------------------------------------------------
+  /// Caveman or ponytail, and how hard: a style directive sent with each prompt.
+  compression: Compression
 }
 
 /// 'tools' answers tool-permission requests only; 'all' also approves plans.
@@ -263,7 +271,7 @@ const defaults: Preferences = {
   githubLogin: '', cloneRoot: '', gitHubClones: {},
   speech: { destination: 'system', model: '', speaker: 0, speed: 1, profileId: '', profiles: [] },
   voice: { destination: 'off', model: '', microphone: 'default', language: 'all', shortcut: 'toggle', profileId: '', profiles: [] },
-  team: { planApproval: false, ralphIterations: 3, stageTimeoutMin: 5, roles: {} },
+  team: { planApproval: false, ralphIterations: 3, stageTimeoutMin: 5, roles: {}, council: DEFAULT_COUNCIL },
   updateMode: 'automatic', updateCheckedAt: 0,
   interfaceSize: 100, compactConversation: false, expandToolActivity: false,
   // Not Ctrl+Shift+Space: that is the dictation chord, and a global registration
@@ -275,6 +283,7 @@ const defaults: Preferences = {
   agentsMaySchedule: false, askBeforeCrossThread: true, pauseSchedules: false,
   agentLimit: 10, scheduleActivity: [],
   approvalMode: 'standard', approvalMigrationNotice: false,
+  compression: defaultCompression,
 }
 
 export const INTERFACE_MIN = 50
@@ -503,11 +512,13 @@ export function migratePreferences(raw: unknown): Preferences {
       ...defaults.team,
       ...(stored.team ?? {}),
       roles: { ...(stored.team as TeamPreferences | undefined)?.roles },
+      council: migrateCouncil((stored.team as TeamPreferences | undefined)?.council),
       ralphIterations: clampRange((stored.team as TeamPreferences | undefined)?.ralphIterations, 1, 5, defaults.team.ralphIterations),
       stageTimeoutMin: clampRange((stored.team as TeamPreferences | undefined)?.stageTimeoutMin, 1, 30, defaults.team.stageTimeoutMin),
     },
     approvalMode: migrateApprovalMode(stored.approvalMode, legacyApproval),
     approvalMigrationNotice: legacyApproval === 'tools' || stored.approvalMigrationNotice === true,
+    compression: migrateCompression(stored.compression),
     interfaceSize: clampInterfaceSize(typeof stored.interfaceSize === 'number' ? stored.interfaceSize : defaults.interfaceSize),
     agentLimit: typeof stored.agentLimit === 'number'
       ? Math.min(100, Math.max(1, Math.round(stored.agentLimit)))

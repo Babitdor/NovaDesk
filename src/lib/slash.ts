@@ -22,6 +22,8 @@ const desktopCommands: [string, string, string][] = [
   ['theme', 'theme', 'Open appearance settings'],
   ['themes', 'theme', 'Open appearance settings'],
   ['terminal', 'terminal', 'Open the workspace PowerShell dock'],
+  ['compress', 'compress', 'Reply compression: caveman or ponytail, with a level, or off'],
+  ['transcript', 'transcript', 'Copy this task as Markdown'],
 ]
 
 export const desktopSlashCommands: SlashCommand[] = desktopCommands.map(([name, canonical, description]) =>

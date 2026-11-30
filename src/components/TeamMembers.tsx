@@ -1,8 +1,11 @@
+import { COUNCIL_TARGET_CHOICES, migrateCouncil, type CouncilSettings } from '../lib/council'
 import { CREW, crewRoles, systemPrompt } from '../lib/crew'
 import { AGENTS, type AgentId, type Preferences } from '../lib/settings'
 import { CrewPortrait } from './CrewPortrait'
 import { Group, Toggle } from './SettingsRows'
 const agentIds = Object.keys(AGENTS) as AgentId[]
+/// A typed-in number is clamped the way storage would clamp it, so the field can never hold a value the run would refuse.
+const migrateCouncilField = (current: CouncilSettings, patch: Partial<CouncilSettings>) => migrateCouncil({ ...current, ...patch })
 export function TeamMembers({ preferences:p, update }: { preferences:Preferences; update:(patch:Partial<Preferences>) => void }) {
   return <div className="settings-form team-members">
               <Group title="Team pipeline">
@@ -39,6 +42,32 @@ export function TeamMembers({ preferences:p, update }: { preferences:Preferences
                     })}
                   </span>
                 </div>
+              </Group>
+              <Group title="Council">
+                <p className="settings-help">Turn Council on from the scales button in the composer; it starts a team for the task. Nova still plans and assigns the work, but may not report it finished until reviewers approve it: Nova picks them and gives each one a lens to judge. If any reviewer scores below the target, the work goes back to Nova to fix and another round convenes.</p>
+                <label className="settings-row">
+                  <span><strong>Target score</strong><small>Every reviewer must score at least this, out of 10.</small></span>
+                  <select aria-label="Council target score" value={p.team.council.targetScore}
+                    onChange={(event) => update({ team: { ...p.team, council: { ...p.team.council, targetScore: Number(event.target.value) } } })}>
+                    {COUNCIL_TARGET_CHOICES.map((score) => <option key={score} value={score}>{score.toFixed(1)} / 10</option>)}
+                  </select>
+                </label>
+                <label className="settings-row">
+                  <span><strong>Max rounds</strong><small>Rounds of review and revision before the run stops unapproved.</small></span>
+                  <input type="number" min={1} max={25} aria-label="Council max rounds" value={p.team.council.maxRounds}
+                    onChange={(event) => update({ team: { ...p.team, council: migrateCouncilField(p.team.council, { maxRounds: Number(event.target.value) }) } })} />
+                </label>
+                <label className="settings-row">
+                  <span><strong>Number of reviewers</strong><small>Auto lets Nova decide how many the task needs.</small></span>
+                  <select aria-label="Council reviewers" value={String(p.team.council.reviewers)}
+                    onChange={(event) => update({ team: { ...p.team, council: { ...p.team.council, reviewers: event.target.value === 'auto' ? 'auto' : Number(event.target.value) } } })}>
+                    <option value="auto">Auto</option>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((count) => <option key={count} value={count}>{count}</option>)}
+                  </select>
+                </label>
+                <Toggle title="Start new threads with Council on" detail="New tasks begin as a team with Council already turned on."
+                  checked={p.team.council.startNew}
+                  onChange={(startNew) => update({ team: { ...p.team, council: { ...p.team.council, startNew } } })} />
               </Group>
               <Group title="Agent personalities">
               <p className="settings-help">Address a message with @nova, @serena, @ralph, @nora, or @team. Each personality uses the harness, model, and system prompt set here.</p>

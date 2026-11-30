@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { ActivityGroup, Thinking } from './ActivityGroup'
 import { activityEntries } from '../lib/activity'
 import type { ChatItem } from '../lib/chat'
-import { CREW, crewRoles, ralphRetry } from '../lib/crew'
+import { CREW, crewRoles, ralphRetry, speakerName } from '../lib/crew'
 import { CrewPortrait } from './CrewPortrait'
 import { Markdown } from './Markdown'
 import { Playback } from './Playback'
@@ -52,7 +52,7 @@ const ConversationItem = memo(function ConversationItem({ item, markdown, backen
     case 'assistant': {
       const author = item.author ?? backend
       const role = item.speaker?.role ?? crewRoles.find((entry) => CREW[entry].name.toLowerCase() === author.toLowerCase())
-      const name = role ? CREW[role].name : author
+      const name = item.speaker ? speakerName(item.speaker) : role ? CREW[role].name : author
       const text = role === 'ralph' ? item.text.replaceAll(ralphRetry, '').trimEnd() : item.text
       return (
         <article className="msg msg-assistant" aria-label={name} data-stage={item.speaker?.stage}>

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 type Option<Value extends string> = { id: Value; label: string; detail: string; icon: ReactNode; reason?: string }
 
 export function ComposerPicker<Value extends string>({ name, label, value, options, onChange, disabled = false }: {
-  name: 'approval' | 'personality'; label: string; value: Value; options: Option<Value>[]
+  name: 'approval' | 'personality' | 'compression'; label: string; value: Value; options: Option<Value>[]
   onChange: (value: Value) => void; disabled?: boolean
 }) {
   const id = useId()

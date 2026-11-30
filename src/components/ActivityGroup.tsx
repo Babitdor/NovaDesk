@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ComponentPropsWithoutRef } from 'react'
 import { activityCounts, formatToolDetail, toolLabel, type ActivityItem } from '../lib/activity'
-import { CREW } from '../lib/crew'
+import { speakerName } from '../lib/crew'
 
 // The browser keeps disclosure state while streaming updates rerender its parent.
 function ActivityDisclosure({ expand, ...props }: Omit<ComponentPropsWithoutRef<'details'>, 'open'> & { expand:boolean }) {
@@ -30,7 +30,7 @@ export function ActivityGroup({ items, expand }: { items:ActivityItem[]; expand:
     </summary>
     <div className="activity-items">
       {items.map((item) => item.kind === 'thinking'
-        ? <Thinking key={item.id} text={item.text} active={item.active} author={item.speaker && CREW[item.speaker.role].name} />
+        ? <Thinking key={item.id} text={item.text} active={item.active} author={item.speaker && speakerName(item.speaker)} />
         : <ActivityDisclosure key={item.id} className="tool-row" expand={expand}>
           <summary>
             <span className="tool-row-name" title={item.label}>{toolLabel(item.label)}</span>

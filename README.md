@@ -49,6 +49,25 @@ keystroke away from the conversation that caused it.
   things a harness may ask Nova to do — tasks and their queue, the browser pane, files,
   the project and skill catalogues — and which harnesses can ask at all. A loopback MCP
   endpoint answers, and `nova-tools`, a small stdio shim, is what each CLI starts.
+- **Reply compression.** The composer's squeeze button (or `/compress caveman ultra`,
+  `/compress off`) puts the official [caveman](https://github.com/JuliusBrussee/caveman)
+  or [ponytail](https://github.com/DietrichGebert/ponytail) skill in front of your prompt.
+  Caveman runs as the voice, `ultra` (ultracave) or `wenyan` (megacave); ponytail as
+  `lite`, `full` or `ultra`. It works with every harness: the skill goes out once per
+  session, later turns carry a one-line reminder, the transcript keeps what you typed,
+  and slash commands are never touched. `node scripts/sync-compression-skills.mjs`
+  re-reads the upstream files.
+- **Council.** Turn on the Council switch in a task's composer (team mode) and `@team`
+  can no longer report its work as finished on its own say-so. Nova still plans and
+  assigns, but before the final report it picks reviewers and gives each a lens (layout,
+  security, whether a diagnosis is true…). Each scores the work out of ten; if any score
+  is below the target (default 9, 7 to 10), the work goes back to Nova to fix and another
+  round convenes, up to the max rounds (default 10). The gate is in the app, not a
+  prompt: a reviewer that returns no score counts as 0, and a run that never reaches the
+  target ends reported as unapproved. Target, rounds and reviewer count (auto by default)
+  are in Settings → Agents → Agent teams.
+- **Copy a task as Markdown.** `/transcript` puts the conversation (reasoning and
+  streaming previews left out) on the clipboard.
 - **Slash commands and models.** `/model`, `/new`, `/stop`, `/terminal`, `/theme`,
   `/mcp`, `/auth` and the full Nova command set autocomplete in the composer.
 - **Settings that persist.** Appearance (dark/light/system), nine accents, imported
@@ -680,6 +699,12 @@ lists the exact source URL for every file:
 Each mark is a trademark of its owner and appears here only to identify the tool it
 belongs to. Nova Desktop is not affiliated with, endorsed by or sponsored by these
 projects.
+
+Reply compression embeds the unmodified `SKILL.md` files of two projects, pinned to the
+commits named in `src/lib/compression-skills.ts`: caveman, ultracave and megacave from
+[JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) (Apache-2.0), and
+ponytail from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)
+(MIT, Copyright (c) 2026 DietrichGebert). Nova Desktop is not affiliated with either.
 
 ## How it is put together
 

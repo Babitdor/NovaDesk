@@ -1,7 +1,7 @@
 import type { ApprovalMode } from './approval'
 import { Channel, invoke } from '@tauri-apps/api/core'
 
-import { batchAgentEvents } from './eventBatch.ts'
+import { batchAgentEvents, frameOrTimeout } from './eventBatch.ts'
 import type { AgentEvent, DirEntry, InterruptReply, WorkspaceInfo } from './events'
 import type { CrewRole } from './crew'
 import type { AgentId, AgentUpdate, HarnessCapabilities, AgentStatus, ColorTheme } from './settings'
@@ -55,7 +55,7 @@ export const previewOpen = (path: string) => invoke<string>('preview_open', { pa
 /// the command starts are dropped.
 function channelFor(onEvent: (event: AgentEvent) => void) {
   const channel = new Channel<AgentEvent>()
-  channel.onmessage = batchAgentEvents(onEvent, (flush) => { requestAnimationFrame(flush) })
+  channel.onmessage = batchAgentEvents(onEvent, (flush) => frameOrTimeout(flush))
   return channel
 }
 

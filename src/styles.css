@@ -1151,10 +1151,31 @@ code {
   border-radius: var(--radius-chip);
   color: var(--ink);
 }
+.composer .council-trigger[data-on='true'] { color: var(--accent); background: var(--accent-wash); border-color: var(--accent-line); }
+.council-trigger { anchor-name: --council-trigger; }
+.council-menu { --composer-menu-anchor: --council-trigger; padding: 14px; }
+.council-head { display: flex; align-items: center; justify-content: space-between; }
+.council-menu .council-head strong { font-size: 15px; font-weight: 600; }
+.council-note { margin: 6px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.council-menu h4 { margin: 12px 0 6px; font-size: 12px; font-weight: 600; }
+.council-segments { display: flex; gap: 2px; padding: 3px; background: var(--wash); border: 1px solid var(--line); border-radius: var(--radius-chip); }
+.composer .council-menu .council-segments button { flex: 1; width: auto; min-height: 30px; padding: 4px 6px; justify-content: center; font-size: 12px; border-radius: 6px; }
+.council-menu .council-segments button[aria-checked='true'] { background: var(--panel); border-color: var(--line); font-weight: 600; }
+.composer .council-menu .council-switch { flex: none; width: 36px; min-height: 20px; height: 20px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; background: var(--wash); display: block; }
+.council-switch span { display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform 140ms ease, background 140ms ease; }
+.council-menu .council-switch[aria-checked='true'] { background: var(--accent-wash); border-color: var(--accent-line); }
+.council-menu .council-switch[aria-checked='true'] span { transform: translateX(16px); background: var(--accent); }
+.council-start { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: var(--muted); font-size: 12px; cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { .council-switch span { transition: none; } }
+.team-council { margin: 0; font-size: 12px; color: var(--muted); }
+.team-council strong { color: var(--ink); font-weight: 500; }
+.composer .compression-trigger:not([data-mode='off']) { color: var(--accent); background: var(--accent-wash); border-color: var(--accent-line); }
 .composer .approval-trigger[data-mode='fullAccess'] { color: var(--accent); background: var(--accent-wash); border-color: var(--accent-line); }
 .approval-trigger { anchor-name: --approval-trigger; }
 .personality-trigger { anchor-name: --personality-trigger; --portrait-size: 20px; }
+.compression-trigger { anchor-name: --compression-trigger; }
 .approval-menu { --composer-menu-anchor: --approval-trigger; }
+.compression-menu { --composer-menu-anchor: --compression-trigger; }
 .personality-menu { --composer-menu-anchor: --personality-trigger; }
 .composer-menu {
   position: fixed;

@@ -20,3 +20,20 @@ export function batchAgentEvents(deliver: (event: AgentEvent) => void, schedule:
     if (!scheduled) { scheduled = true; schedule(flush) }
   }
 }
+
+/// Runs `flush` on the next frame, or after `ms` if no frame comes. A hidden or
+/// minimised window pauses animation frames, and a batch waiting on one would
+/// hold the transcript, the approval card and read-aloud until the window is
+/// shown again; the timer is the floor, the frame is the usual path.
+export function frameOrTimeout(flush: () => void, ms = 100) {
+  let done = false
+  const run = () => {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    cancelAnimationFrame(frame)
+    flush()
+  }
+  const frame = requestAnimationFrame(run)
+  const timer = setTimeout(run, ms)
+}

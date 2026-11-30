@@ -1,5 +1,5 @@
 import type { AgentEvent } from './events'
-import { CREW, type CrewMode, type CrewSpeaker } from './crew.ts'
+import { speakerName, type CrewMode, type CrewSpeaker } from './crew.ts'
 
 export type ChatItem =
   | { id: string; kind: 'user'; text: string; recipient?: CrewMode }
@@ -84,7 +84,7 @@ export function applyEvent(items: ChatItem[], event: AgentEvent, speaker?: CrewS
       return [
         ...items,
         { id: nextId(), kind: 'tool', callId: speaker ? speaker.stage + event.callId : event.callId,
-          label: speaker ? CREW[speaker.role].name + ' · ' + event.name : event.name, input: event.input, speaker },
+          label: speaker ? speakerName(speaker) + ' · ' + event.name : event.name, input: event.input, speaker },
       ]
     case 'toolResult':
       return items.map((item) =>
@@ -134,7 +134,7 @@ export function applyEvent(items: ChatItem[], event: AgentEvent, speaker?: CrewS
       // once answered and must not be scrolled past.
       return items
     case 'turnError':
-      return [...items, { id: nextId(), kind: 'error', text: speaker ? CREW[speaker.role].name + ' · ' + event.message : event.message, errorKind: event.kind }]
+      return [...items, { id: nextId(), kind: 'error', text: speaker ? speakerName(speaker) + ' · ' + event.message : event.message, errorKind: event.kind }]
     case 'turnFinished':
       return items.filter((item) => item.kind !== 'assistant' || !item.provisional || item.speaker?.stage !== speaker?.stage)
     case 'timing':

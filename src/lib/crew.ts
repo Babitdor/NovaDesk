@@ -1,3 +1,4 @@
+import type { CouncilState } from './council.ts'
 export const CREW = {
   nova: { name: 'Nova', title: 'Core Architect', motto: 'Spec understood. Executing.',
     brief: 'Work like a pragmatic systems architect. Clarify the goal and constraints, decide what belongs where, then make the smallest coherent change. Report the result and verification directly.' },
@@ -12,7 +13,9 @@ export const CREW = {
 export type CrewRole = keyof typeof CREW
 export type CrewMode = CrewRole | 'team'
 export type Handoff = { from: CrewRole | 'user'; text: string; to?: CrewRole; harness?: string; assignmentId?: string }
-export type CrewSpeaker = { role: CrewRole; harness?: string; to?: CrewRole; stage: string; scope?: CrewMode }
+/// `label` is set for council reviewers, who borrow a role's portrait but are named by their lens.
+export type CrewSpeaker = { role: CrewRole; harness?: string; to?: CrewRole; stage: string; scope?: CrewMode; label?: string }
+export const speakerName = (speaker: Pick<CrewSpeaker, 'role' | 'label'>) => speaker.label ?? CREW[speaker.role].name
 export const crewRoles = Object.keys(CREW) as CrewRole[]
 export const crewTargets = [...crewRoles, 'team'] as const
 
@@ -38,6 +41,8 @@ export const ralphRetry = '[[ANOTHER_ITERATION]]'
 export type StageStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 
 export type TeamStage = {
+  /// Council stages: "Council · security". Plain pipeline stages leave it unset.
+  label?: string
   task?: string
   harness?: string
   model?: string
@@ -67,6 +72,8 @@ export type TeamRun = {
   handoffs: Handoff[]
   /// Index of the stage paused for plan approval, while the gate is up.
   awaitingPlan?: number | null
+  /// The council's progress, once the run has reached its review.
+  council?: CouncilState
 }
 
 export const DEFAULT_STAGE_TIMEOUT_MIN = 5

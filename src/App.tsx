@@ -20,8 +20,11 @@ import { TeamPipeline } from './components/TeamPipeline'
 import { ViewSwitcher } from './components/ViewSwitcher'
 import { RunningAgents } from './components/RunningAgents'
 import { appendUser } from './lib/chat'
+import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type CouncilSettings } from './lib/council'
+import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
+import { transcriptMarkdown } from './lib/transcript'
 import {
-  CREW, addressedCrew, crewPrompt, parseRetry, systemPrompt, teamOrder,
+  CREW, addressedCrew, crewPrompt, parseRetry, speakerName, systemPrompt, teamOrder,
   type CrewMode, type CrewRole, type CrewSpeaker, type Handoff,
   type StageStatus, type TeamRun, type TeamStage,
 } from './lib/crew'
@@ -33,7 +36,7 @@ import {
   beginTeam, finishTeam, cancelTurn, errorText, openNovaTerminal, pickWorkspace, prewarmNova, reportCrash, respondApproval, setApprovalMode,
   setCrashPolicy, setQuickLauncher, setWidget, setWorkspace, startTurn, type TerminalShell,
 } from './lib/ipc'
-import { MAX_CHATS, createChat, forkChat, load, routeEvent, save, taskModel, titleFromPrompt, type Chat, type Column } from './lib/sessions'
+import { MAX_CHATS, createChat, forkChat, startChat, load, routeEvent, save, taskModel, titleFromPrompt, type Chat, type Column } from './lib/sessions'
 import { startToolBridge, type ToolHandler } from './lib/toolBridge'
 import type { BrowserTarget } from './components/BrowserPane'
 import { setDisabledSkills } from './lib/tools'
@@ -106,6 +109,11 @@ export default function App() {
   /// at mount always call the current render's closures.
   const submitRef = useRef<(text: string) => boolean>(() => false)
   const bridgeRef = useRef<(event: BridgeEvent) => void>(() => {})
+  /// What the once-registered window listeners read: the current task list and
+  /// the launcher's facts, refreshed after every render.
+  const chatsRef = useRef<Chat[]>([])
+  const launcherState = useRef<() => { workspace: string; model: string; runs: ReturnType<typeof activeRuns> }>(
+    () => ({ workspace: '', model: '', runs: [] }))
   const [notice, setNotice] = useState<string | null>(() => preferences.approvalMigrationNotice
     ? 'Auto-approve was turned off: the former Tools only setting did not approve plans. The new toggle approves both tools and plans.' : null)
   const [offeredWorkspace, setOfferedWorkspace] = useState<string | null>(null)
@@ -254,7 +262,7 @@ export default function App() {
     })
     const focusChat = listen<{ chatId?: string }>('nova:focus-chat', (event) => {
       const chatId = String(event.payload?.chatId ?? '')
-      if (chats.some((chat) => chat.id === chatId)) {
+      if (chatsRef.current.some((chat) => chat.id === chatId)) {
         withViewTransition(() => { setActiveId(chatId); setView('Chat') })
       }
       void getCurrentWindow().setFocus().catch(() => {})
@@ -287,7 +295,10 @@ export default function App() {
       void openFile.then((off) => off()).catch(() => {})
       void openTerminal.then((off) => off()).catch(() => {})
     }
-  }, [chats])
+    // Registered once: `chats` changes on every streamed delta, and a listener that
+    // re-subscribes per delta is asynchronous too, so an event emitted in the gap
+    // between the old unsubscribe and the new subscribe would be lost.
+  }, [])
 
   /// What the widget shows. Sent on every change rather than polled inside the
   /// widget, so the companion window holds no state of its own.
@@ -303,17 +314,20 @@ export default function App() {
   /// that is running. Registered with its facts as dependencies, so a palette
   /// raised an hour later gets the current render rather than a copy taken at
   /// mount.
+  useLayoutEffect(() => {
+    chatsRef.current = chats
+    launcherState.current = () => ({
+      workspace: workspace?.name ?? '',
+      model: taskModel(active, preferences.models[agent]) ?? '',
+      runs: activeRuns(running, chats),
+    })
+  })
   useEffect(() => {
     const ready = listen('nova:launcher-ready', () => {
-      void emitTo('launcher', 'nova:launcher-state', {
-        workspace: workspace?.name ?? '',
-        model: taskModel(active, preferences.models[agent]) ?? '',
-        runs: activeRuns(running, chats),
-      }).catch(() => {})
+      void emitTo('launcher', 'nova:launcher-state', launcherState.current()).catch(() => {})
     })
     return () => { void ready.then((off) => off()).catch(() => {}) }
-  }, [workspace, active, preferences.models, agent, running, chats])
-
+  }, [])
 
 
   useEffect(() => {
@@ -402,7 +416,7 @@ export default function App() {
       update({ projects: [{ root: picked.root, name: picked.name, openedAt: Date.now() },
         ...preferences.projects.filter((project) => project.root !== picked.root)].slice(0, 12) })
       if (active.workspace && active.workspace !== picked.root && !path) {
-        const chat = createChat()
+        const chat = startChat(preferences.team.council.startNew)
         setChats((previous) => [chat, ...previous].slice(0, MAX_CHATS))
         setActiveId(chat.id)
       }
@@ -477,8 +491,10 @@ export default function App() {
     setRunning(live.current)
     setInterrupts([])
     setNotice(null)
+    const styled = compressedPrompt(prompt, preferences.compression, chat.compressionSent, !chat.session)
     const started: Chat = {
       ...chat,
+      compressionSent: styled.sent,
       title: chat.title === 'New task' ? titleFromPrompt(prompt) : chat.title,
       agent: backend, workspace: workspace.root, model: model ?? null,
       items: approvingWorkspace ? chat.items.slice(0, -1) : appendUser(chat.items, prompt),
@@ -499,7 +515,7 @@ export default function App() {
     }
     const speech = turnSpeech(turnId, preferences, setNotice)
     let awaitingWorkspaceApproval = false
-    void startTurn({ turnId, chatId: chat.connectionId ?? chatId, prompt, backend, model,
+    void startTurn({ turnId, chatId: chat.connectionId ?? chatId, prompt: styled.prompt, backend, model,
       effort: chat.effort, session: chat.session,
       readOnly: preferences.approvalMode === 'plan',
       check: preferences.approvalMode === 'plan' ? undefined : preferences.checks[workspace.root],
@@ -571,7 +587,9 @@ export default function App() {
   /// Cross-thread starts approved by the user run here, one at a time, always
   /// behind the task the user is already in.
   useEffect(() => {
-    if (running || crewActive || folderBusy || !workspace) return
+    // `send` refuses while the approval policy is still being applied; waiting here
+    // keeps an approved request queued instead of dropping it as "could not start".
+    if (running || crewActive || folderBusy || !workspace || appliedApproval !== preferences.approvalMode) return
     const next = bridgeQueue.find((request) => !request.needsApproval)
     if (!next) return
     const chat = { ...createChat(), agent: next.agent ?? recommendedAgent(preferences, workspace.root),
@@ -584,7 +602,7 @@ export default function App() {
         (started ? '' : 'Could not start: ') + next.prompt)
       setBridgeQueue((queue) => queue.filter(({ id }) => id !== next.id))
     })
-  }, [running, crewActive, folderBusy, workspace, bridgeQueue, send, record, preferences])
+  }, [running, crewActive, folderBusy, workspace, bridgeQueue, send, record, preferences, appliedApproval])
 
   /// The receiving end of the request file: the only non-user way a turn starts.
   /// Assigned from an effect so the ref never changes during render; without a
@@ -684,8 +702,11 @@ export default function App() {
     chatId: string; task: string; mode: CrewMode; roles: readonly CrewRole[]
     index: number; role: CrewRole; final: boolean; notes: Handoff[]; run: CrewControl
     history: string
-  }) => {
+    /// Council stages bring their own prompt, and keep their replies out of the handoffs.
+    prompt?: string; record?: boolean
+  }): Promise<{ reply: string; ok: boolean }> => {
     const { chatId, task, mode, roles, index, role, final, notes, run, history } = options
+    let outcome = { reply: '', ok: false }
     const configuration = preferences.crew[role]
     const stage = run.team.stages[index]
     const backend = (stage.harness as AgentId | undefined) ?? configuration?.agent ?? 'nova'
@@ -694,7 +715,7 @@ export default function App() {
     for (const iteration of Array.from({ length:role === 'ralph' ? maxIterations : 1 }, (_, at) => at + 1)) {
       if (run.cancelled) break
       const turnId = crypto.randomUUID()
-      const speaker = { role, harness:backend, to: roles[index + 1], stage: turnId, scope: mode }
+      const speaker = { role, harness:backend, to: roles[index + 1], stage: turnId, scope: mode, label: stage.label }
       const activeTurn = { turnId, chatId, role, iteration }
       teamTurns.current.set(turnId, activeTurn)
       live.current = teamTurns.current.values().next().value ?? null
@@ -724,7 +745,7 @@ export default function App() {
           turnId, chatId: run.team.stages[index].assignmentId ?? turnId, teamId: run.id, readOnly:run.team.stages[index].readOnly, backend, model: stage.model?.trim() || configuration?.model?.trim() || undefined,
           effort: !stage.harness || stage.harness === configuration?.agent ? configuration?.effort : undefined,
           personality: { role, systemPrompt: stage.systemPrompt?.trim() || configuration?.systemPrompt?.trim() || systemPrompt(role) },
-          prompt: crewPrompt(role, run.team.stages[index].task ?? task, history, notes, mode === 'team', final),
+          prompt: withCompression(options.prompt ?? crewPrompt(role, run.team.stages[index].task ?? task, history, notes, mode === 'team', final), preferences.compression),
           trustWorkspace: true, check: final && role !== 'ralph' && role !== 'serena' && role !== 'nora'
             ? preferences.checks[workspace?.root ?? ''] : undefined,
         }, (event) => {
@@ -776,7 +797,8 @@ export default function App() {
       const retry = role === 'ralph' && reason === 'completed' && parsed.retry
       const again = retry && iteration < maxIterations
       const status: StageStatus = reason === 'completed' && !timedOut && !retry ? 'done' : 'failed'
-      notes.push({ from: role, harness:backend, assignmentId:run.team.stages[index].assignmentId, text: retry ? 'Checks failed: ' + parsed.clean : status === 'done'
+      outcome = { reply, ok: status === 'done' }
+      if (options.record !== false) notes.push({ from: role, harness:backend, assignmentId:run.team.stages[index].assignmentId, text: retry ? 'Checks failed: ' + parsed.clean : status === 'done'
         ? parsed.clean || 'No written handoff was returned.'
         : 'This stage failed. See the transcript for details and do not treat this work as verified.' })
       patchTeamRun(chatId, (teamRun) => ({
@@ -791,6 +813,76 @@ export default function App() {
         break
       }
     }
+    return outcome
+  }
+
+  /// Convenes the council in front of the reporting stage. The reporter cannot start
+  /// until this resolves, and it resolves approved only from scores `runCouncil`
+  /// parsed itself, so the gate is here and not in a prompt the lead could ignore.
+  /// Its stages are inserted before the reporter, so the pipeline strip shows them.
+  const convene = async (run: CrewControl, chatId: string, task: string, mode: CrewMode, notes: Handoff[], history: string) => {
+    const settings = preferences.team.council
+    const reviewerHarness = preferences.crew.nora?.agent ?? 'nova'
+    const insert = (stages: TeamStage[]) => {
+      const at = run.team.stages.length - 1
+      patchTeamRun(chatId, (team) => ({ ...team, stages: [...team.stages.slice(0, at), ...stages, ...team.stages.slice(at)] }))
+      return stages.map((_, offset) => at + offset)
+    }
+    const stage = (role: CrewRole, label: string, extra: Partial<TeamStage> = {}): TeamStage => ({
+      role, label, harness: preferences.crew[role]?.agent ?? 'nova', model: preferences.crew[role]?.model,
+      status: 'pending', iteration: 1, assignmentId: crypto.randomUUID(), ...extra,
+    })
+    const exec = (index: number, prompt: string, record: boolean) => executeStage({
+      // No roles: a council stage hands nothing to the stage after it, so it is not "To Nova".
+      chatId, task, mode, roles: [], index, role: run.team.stages[index].role,
+      final: false, notes, run, history, prompt, record,
+    })
+    const ports: CouncilPorts = {
+      settings, task,
+      context: () => notes.map(({ from, text }) => `${from === 'user' ? 'User' : CREW[from].name}: ${text.slice(0, 1500)}`).join('\n\n'),
+      lead: async (kind, prompt) => {
+        const [index] = insert([stage('nova', kind === 'convene' ? 'Council · convening' : 'Nova · revising')])
+        const turn = await exec(index, prompt, kind === 'revise')
+        // Work the lead handed to teammates while fixing runs now, in front of the reporter,
+        // so the next round reviews it instead of it slipping in after approval.
+        for (;;) {
+          const batch = nextTeamBatch(run.team.stages, preferences.agentLimit)
+          if (!batch.length || run.cancelled || batch.includes(run.team.stages.length - 1)) break
+          await Promise.all(batch.map((at) => executeStage({
+            chatId, task, mode, roles: run.team.stages.map(({ role }) => role), index: at,
+            role: run.team.stages[at].role, final: false, notes, run, history,
+          })))
+        }
+        return turn
+      },
+      review: async (jobs) => {
+        const results: { ok: boolean; reply: string }[] = []
+        // Reviewers only read, so they run together, within the limit that bounds other investigations.
+        const size = Math.max(1, preferences.agentLimit - 1)
+        for (let from = 0; from < jobs.length; from += size) {
+          const chunk = jobs.slice(from, from + size)
+          const indices = insert(chunk.map((job) => stage('nora', 'Council · ' + job.lens.split(/[:.]/)[0].slice(0, 40).trim(), {
+            harness: reviewerHarness, model: preferences.crew.nora?.model, readOnly: reviewerHarness === 'codex', systemPrompt: REVIEWER_SYSTEM,
+          })))
+          results.push(...await Promise.all(indices.map((index, at) => exec(index, chunk[at].prompt, false))))
+        }
+        return results
+      },
+      cancelled: () => run.cancelled,
+      progress: (state) => patchTeamRun(chatId, (team) => ({ ...team, council: state })),
+    }
+    const outcome = await runCouncil(ports)
+    if (outcome.cancelled) return outcome
+    const verdict = outcome.approved
+      ? `The council approved the work in round ${outcome.rounds} (lowest score ${outcome.lowest}/10, target ${settings.targetScore}).`
+      : `The council did NOT approve the work: the lowest score was ${outcome.lowest}/10 after ${outcome.rounds} round${outcome.rounds === 1 ? '' : 's'} (target ${settings.targetScore}). Report it as unfinished, list the unresolved problems below, and do not claim the task is complete.\n\n`
+        + outcome.flagged.map(({ lens, score, issues }) => `${lens} (${score}/10): ${issues.slice(0, 1200)}`).join('\n\n')
+    notes.push({ from: 'nova', text: verdict })
+    patchTeamRun(chatId, (team) => ({ ...team, handoffs: notes.map((entry) => ({ ...entry, text: entry.text.slice(0, 2000) })) }))
+    const message = outcome.approved ? `Council approved in round ${outcome.rounds}.`
+      : `Council did not approve after ${outcome.rounds} round${outcome.rounds === 1 ? '' : 's'}: lowest ${outcome.lowest}/10, target ${settings.targetScore}.`
+    setChats((previous) => routeEvent(previous, chatId, { type: 'notice', level: outcome.approved ? 'info' : 'warning', message }))
+    return outcome
   }
 
   const sendCrew = (task: string, mode: CrewMode) => {
@@ -808,7 +900,7 @@ export default function App() {
       }
       if (item.kind === 'assistant' && !item.provisional && item.speaker &&
         (item.speaker.scope ?? (item.speaker.to ? 'team' : item.speaker.role)) === mode) {
-        return [CREW[item.speaker.role].name + ': ' + item.text.slice(0, 2000)]
+        return [speakerName(item.speaker) + ': ' + item.text.slice(0, 2000)]
       }
       return []
     }).slice(-8).join('\n\n')
@@ -826,11 +918,20 @@ export default function App() {
       teamRun: team,
     } : chat))
 
+    const councilOn = mode === 'team' && Boolean(active.council)
+    let councilRan = false
     void (async () => {
       await beginTeam(run.id, preferences.agentLimit)
       for (;;) {
         const batch = nextTeamBatch(run.team.stages, preferences.agentLimit)
         if (!batch.length || run.cancelled) break
+        // The reporter is the last stage and starts only when the work before it is done:
+        // with Council on, that is the moment the reviewers must be heard first.
+        if (councilOn && !councilRan && batch.includes(run.team.stages.length - 1)) {
+          councilRan = true
+          await convene(run, chatId, task, mode, notes, history)
+          continue
+        }
         const currentRoles = run.team.stages.map(({ role }) => role)
         await Promise.all(batch.map((index) => executeStage({ chatId, task, mode, roles:currentRoles, index,
           role:currentRoles[index], final:index === currentRoles.length - 1, notes, run, history })))
@@ -886,7 +987,7 @@ export default function App() {
       if (item.kind === 'user' && item.recipient === 'team') return ['User: ' + item.text.slice(0, 2000)]
       if (item.kind === 'assistant' && !item.provisional && item.speaker &&
         (item.speaker.scope ?? 'team') === 'team') {
-        return [CREW[item.speaker.role].name + ': ' + item.text.slice(0, 2000)]
+        return [speakerName(item.speaker) + ': ' + item.text.slice(0, 2000)]
       }
       return []
     }).slice(-8).join('\n\n')
@@ -899,11 +1000,18 @@ export default function App() {
     void (async () => {
       await beginTeam(run.id, preferences.agentLimit)
       if (run.stages.length > 1 && run.stages[0].role === 'nova' && run.stages[0].status === 'done') await reviewTeamPlan(cancelled)
-      for (const { index } of failed) {
-        const role = run.stages[index].role
+      const reporter = run.stages.length - 1
+      for (const { index: failedIndex } of failed) {
+        // The council's stages sit in front of the reporter, so its index moves.
+        if (failedIndex === reporter && active.council && !cancelled.cancelled) {
+          await convene(cancelled, chatId, run.task, 'team', notes, history)
+          if (cancelled.cancelled) break
+        }
+        const index = failedIndex === reporter ? cancelled.team.stages.length - 1 : failedIndex
+        const role = cancelled.team.stages[index].role
         await executeStage({
-          chatId, task: run.task, mode: 'team', roles: run.stages.map(({ role }) => role),
-          index, role, final: index === run.stages.length - 1, notes, run: cancelled, history,
+          chatId, task: run.task, mode: 'team', roles: cancelled.team.stages.map(({ role }) => role),
+          index, role, final: failedIndex === reporter, notes, run: cancelled, history,
         })
         if (cancelled.cancelled) break
         if (index === 0 && role === 'nova' && run.stages.length > 1) {
@@ -935,9 +1043,20 @@ export default function App() {
     const name = match[1].toLowerCase()
     const args = match[2]
     const desktop = desktopSlashCommands.find((command) => command.name === name)
+    if (desktop?.canonical === 'compress') {
+      const next = parseCompression(args, preferences.compression)
+      if (!next) setNotice('Use /compress caveman or ponytail, then lite, full or ultra. /compress off turns it off.')
+      else { update({ compression: next }); setNotice(describeCompression(next)) }
+      return true
+    }
+    if (desktop?.canonical === 'transcript') {
+      void navigator.clipboard.writeText(transcriptMarkdown(active.title, active.items, backendName))
+        .then(() => setNotice('Transcript copied as Markdown.'), (error) => setNotice(errorText(error)))
+      return true
+    }
     if (desktop && !args) {
       switch (desktop.canonical) {
-        case 'new': addTasks([createChat()]); return true
+        case 'new': addTasks([startChat(preferences.team.council.startNew)]); return true
         case 'stop':
           if (running) stopTurn()
           else setNotice('No turn is running.')
@@ -1153,7 +1272,7 @@ export default function App() {
             // should not cost the reader their place.
             if (activeId === id) setActiveId(remaining[Math.min(index, remaining.length - 1)].id)
           }}
-          onNew={() => addTasks([createChat()])} onOpenFolder={() => void openFolder()}
+          onNew={() => addTasks([startChat(preferences.team.council.startNew)])} onOpenFolder={() => void openFolder()}
           onSettings={() => openSettings()} folderBusy={folderBusy || Boolean(running)} />
 
         <div className="viewbar">
@@ -1249,10 +1368,18 @@ export default function App() {
               setChats(previous => previous.map(chat => chat.id === active.id ? { ...chat, crew } : chat))
             }}
             onConfigureCrew={() => openSettings('Agents', 'Agent teams')}
+            council={Boolean(active.council)} councilSettings={preferences.team.council}
+            onCouncil={(council) => {
+              // Council needs a team to lead and review, so turning it on starts one for this task.
+              if (council && preferences.approvalMode === 'plan') update({ approvalMode: 'standard' })
+              setChats(previous => previous.map(chat => chat.id === active.id ? { ...chat, council, ...(council ? { crew: 'team' as const } : {}) } : chat))
+            }}
+            onCouncilSettings={(patch: Partial<CouncilSettings>) => update({ team: { ...preferences.team, council: migrateCouncil({ ...preferences.team.council, ...patch }) } })}
             voice={preferences.voice} onOpenVoice={() => openSettings('Voice')}
             usage={active.usage} workspace={workspace?.name ?? null} workspaceRoot={workspace?.root ?? null}
             attachmentRequest={attachmentRequest} onBrowseFiles={() => selectView('Files')}
             approvalMode={preferences.approvalMode} onApprovalMode={(approvalMode) => update({ approvalMode })}
+            compression={preferences.compression} onCompression={(compression) => update({ compression })}
             keepDrafts={preferences.keepDrafts} onSend={submit} onStop={stopTurn} />
           <TerminalDock key={workspace?.root} dock={dock} height={dockHeight} onDock={setDock} onHeight={setDockHeight}
             workspaceReady={!!workspace} obscured={settings} spawn={shellToSpawn} />

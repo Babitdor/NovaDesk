@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- Dev-only: boots the real app (src/main.tsx) against a scripted fake of the Tauri
+     backend, so a browser can drive it end to end. Run `npm run dev:web`, open /e2e/. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nova Desktop (e2e)</title>
+  </head>
+  <body>
+    <div id="boot" data-done="true"></div>
+    <div id="root"></div>
+    <script type="module" src="./fake-backend.js"></script>
+  </body>
+</html>

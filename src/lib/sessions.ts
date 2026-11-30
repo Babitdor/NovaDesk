@@ -23,10 +23,15 @@ export type Chat = {
   workspace?: string
   agent?: AgentId
   crew?: CrewMode
+  /// Council is on for this task: a @team run cannot report until reviewers approve.
+  council?: boolean
   model?: string | null
   effort?: string
   connectionId?: string
   session?: string
+  /// The reply style (`mode:level`) this task's harness session was last told, so
+  /// the full skill is sent once and later turns carry a one-line reminder.
+  compressionSent?: string
   usage?: { input: number; output: number }
   /// The latest @team run: live stage statuses for the pipeline strip, and the
   /// handoff context a retry of failed stages needs. Replaced by each new run.
@@ -63,6 +68,10 @@ export const createChat = (): Chat => ({
   state: 'idle',
 })
 
+/// A task the user starts: a team with Council already on when the panel's
+/// "start new threads with Council on" default says so.
+export const startChat = (council: boolean): Chat => council ? { ...createChat(), crew: 'team', council: true } : createChat()
+
 /// A fork is a task of its own that starts from one entry of another: the
 /// transcript is copied through the entry it was forked at, and the harness
 /// session comes along, so the branch inherits the conversation the agent was
@@ -78,10 +87,12 @@ export function forkChat(chat: Chat, itemId: string): Chat {
     workspace: chat.workspace,
     agent: chat.agent,
     crew: chat.crew,
+    council: chat.council,
     model: chat.model,
     effort: chat.effort,
     connectionId: chat.connectionId,
     session: chat.session,
+    compressionSent: chat.compressionSent,
     usage: chat.usage,
   }
 }

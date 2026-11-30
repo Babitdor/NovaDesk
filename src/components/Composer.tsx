@@ -3,6 +3,10 @@ import { AttachmentChip } from './AttachmentChip'
 import { SketchDialog } from './SketchDialog'
 import { PersonalityPicker } from './PersonalityPicker'
 import { ApprovalPicker } from './ApprovalPicker'
+import { CompressionPicker } from './CompressionPicker'
+import { CouncilPanel } from './CouncilPanel'
+import type { CouncilSettings } from '../lib/council'
+import type { Compression } from '../lib/compression'
 import type { ApprovalMode } from '../lib/approval'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
@@ -36,6 +40,11 @@ type Props = {
   crew?: CrewMode
   onCrew: (mode?: CrewMode) => void
   onConfigureCrew: () => void
+  /// Council gates a @team run behind reviewers; its panel holds the switch and the defaults.
+  council: boolean
+  councilSettings: CouncilSettings
+  onCouncil: (on: boolean) => void
+  onCouncilSettings: (patch: Partial<CouncilSettings>) => void
   usage?: { input: number; output: number }
   workspace: string | null
   workspaceRoot: string | null
@@ -47,14 +56,16 @@ type Props = {
   keepDrafts: boolean
   approvalMode: ApprovalMode
   onApprovalMode: (mode: ApprovalMode) => void
+  compression: Compression
+  onCompression: (compression: Compression) => void
   onSend: (prompt: string) => boolean
   onStop: () => void
 }
 
 export function Composer({
   chatId, commands, busy, disabled, agent, model, effort, recentModels, configuredModels, onSelectModel, crewModels,
-  hasHistory, work, waiting, obscured, crew, onCrew, onConfigureCrew, usage, workspace, workspaceRoot, attachmentRequest, onBrowseFiles, voice,
-  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, onSend, onStop,
+  hasHistory, work, waiting, obscured, crew, onCrew, onConfigureCrew, council, councilSettings, onCouncil, onCouncilSettings, usage, workspace, workspaceRoot, attachmentRequest, onBrowseFiles, voice,
+  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, compression, onCompression, onSend, onStop,
 }: Props) {
   const composer = useRef<HTMLDivElement>(null)
   const modelButton = useRef<HTMLButtonElement>(null)
@@ -467,7 +478,9 @@ export function Composer({
             planReason={agent !== 'codex' ? 'Choose Codex to use its enforced read-only sandbox.'
               : crew ? 'Plan mode is available for a single Codex agent.'
               : busy || disabled ? 'Stop running tasks and open a folder before entering Plan mode.' : undefined} />
+          <CompressionPicker value={compression} onChange={onCompression} />
           <PersonalityPicker crew={crew} onChange={onCrew} disabled={busy} />
+          <CouncilPanel on={council} settings={councilSettings} disabled={busy} onToggle={onCouncil} onSettings={onCouncilSettings} />
           {crew && <button className="ghost" type="button" disabled={busy} onClick={onConfigureCrew}>Configure</button>}
           <span className="composer-workspace" title={workspace ?? undefined}>{workspace ?? 'no folder'}</span>
           {usage && <span className="composer-workspace" title="Input / output tokens">

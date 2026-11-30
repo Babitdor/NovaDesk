@@ -5,6 +5,7 @@ import type { WorkspaceInfo } from '../lib/events'
 import {
   clearCrashReports, crashReports, errorText, openLauncher, setQuickLauncher, setWidget, type CrashReport,
 } from '../lib/ipc'
+import { COMPRESSION_MODES, fitLevel, levelsFor, type CompressionLevel, type CompressionMode } from '../lib/compression'
 import { clampInterfaceSize, INTERFACE_MAX, INTERFACE_MIN, type Preferences } from '../lib/settings'
 import { markdownify } from '../lib/ipc'
 import { Markdown } from './Markdown'
@@ -152,6 +153,24 @@ export function GeneralSettings({ preferences: p, update, workspace }: Props) {
           Auto-restart covers a panic in Nova itself and errors reported by the page. A killed process,
           power loss or a fault inside a graphics driver cannot be recovered from inside the process.
         </p>
+      </Group>
+
+      <Group title="Reply compression">
+        <label className="settings-row">
+          <span><strong>Style</strong>
+            <small>{COMPRESSION_MODES.find(({ id }) => id === p.compression.mode)?.detail} The official skill is sent once per session, then a one-line reminder, for every harness; your transcript keeps what you typed. Slash commands are never changed.</small></span>
+          <select aria-label="Compression style" value={p.compression.mode}
+            onChange={(event) => update({ compression: { mode: event.target.value as CompressionMode, level: fitLevel(event.target.value as CompressionMode, p.compression.level) } })}>
+            {COMPRESSION_MODES.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        <label className="settings-row">
+          <span><strong>Level</strong><small>{levelsFor(p.compression.mode).find(({ id }) => id === p.compression.level)?.detail ?? 'Choose a style first.'}</small></span>
+          <select aria-label="Compression level" value={p.compression.level} disabled={p.compression.mode === 'off'}
+            onChange={(event) => update({ compression: { ...p.compression, level: event.target.value as CompressionLevel } })}>
+            {levelsFor(p.compression.mode).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
       </Group>
 
       <Group title="Unsent drafts">

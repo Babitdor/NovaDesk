@@ -49,17 +49,24 @@ export function TeamPipeline({ run, busy, onDecision, onRetry, onCancel }: {
       </span>
     </header>
     {run.interrupted && <p role="status">This run was interrupted by a restart. Retry to resume its unfinished assignments.</p>}
+    {run.council && <p className="team-council" role="status">
+      <strong>Council</strong>{' · '}
+      {run.council.approved === true ? `approved in round ${run.council.round}`
+        : run.council.approved === false ? `not approved after ${run.council.round} rounds`
+          : run.council.round ? `round ${run.council.round} of ${run.council.max}` : 'convening'}
+      {run.council.lowest !== null && ` · lowest ${run.council.lowest}/10, target ${run.council.target}`}
+    </p>}
     <div className="team-stages">
       {run.stages.map((stage, index) => (
         <button key={index} type="button"
           className={`team-stage${stage.stageId ? '' : ' team-stage-plain'}`}
           disabled={!stage.stageId}
-          title={stage.stageId ? 'Show this stage in the transcript' : CREW[stage.role].title}
+          title={stage.stageId ? 'Show this stage in the transcript' : stage.label ?? CREW[stage.role].title}
           onClick={() => document
             .querySelector(`[data-stage="${stage.stageId}"]`)
             ?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })}>
           <CrewPortrait role={stage.role} />
-          <span className="team-stage-name">{CREW[stage.role].name}<small>{stage.harness}{stage.readOnly ? " · read only" : ""}</small></span>
+          <span className="team-stage-name">{stage.label ?? CREW[stage.role].name}<small>{stage.harness}{stage.readOnly ? " · read only" : ""}</small></span>
           {stage.role === 'ralph' && stage.iteration > 1 && <small>×{stage.iteration}</small>}
           <span className={`badge${stage.status === 'done' ? ' ok' : stage.status === 'failed' ? ' bad' : ''}`}>
             {stage.status === 'running'
@@ -70,7 +77,7 @@ export function TeamPipeline({ run, busy, onDecision, onRetry, onCancel }: {
       ))}
     </div>
     {busy && run.stages.filter((stage) => stage.status === 'running' && stage.stageId).map((stage) =>
-      <button type="button" key={stage.stageId} onClick={() => onCancel?.(stage.stageId!)}>Cancel {CREW[stage.role].name} assignment</button>)}
+      <button type="button" key={stage.stageId} onClick={() => onCancel?.(stage.stageId!)}>Cancel {stage.label ?? CREW[stage.role].name} assignment</button>)}
     {plan !== undefined && <div className="team-plan approval">
       <div className="approval-detail">
         <strong>{CREW.nova.name}'s plan — approve before the team starts?</strong>

@@ -1,6 +1,6 @@
 [package]
 name = "nova-tools"
-version = "0.12.6"
+version = "0.13.0"
 edition = "2021"
 description = "Nova Desktop's stdio MCP shim"
 publish = false

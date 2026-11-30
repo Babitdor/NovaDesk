@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { batchAgentEvents } from './eventBatch.ts'
+import { batchAgentEvents, frameOrTimeout } from './eventBatch.ts'
 import type { AgentEvent } from './events'
 
 test('text batches while approvals and completion flush immediately in order', () => {
@@ -32,4 +32,36 @@ test('thinking batches stay separate from the answer stream', () => {
     { type:'messagePreview', text:'The page is ready.' },
     { type:'turnFinished', reason:'completed' },
   ])
+})
+
+test('a frame that never comes (hidden window) still flushes on the timer, once', async () => {
+  const globals = globalThis as Record<string, unknown>
+  const saved = { raf: globals.requestAnimationFrame, caf: globals.cancelAnimationFrame }
+  globals.requestAnimationFrame = () => 1 // paused: the callback is never invoked
+  globals.cancelAnimationFrame = () => {}
+  try {
+    let flushed = 0
+    frameOrTimeout(() => { flushed++ }, 5)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(flushed, 1)
+  } finally {
+    globals.requestAnimationFrame = saved.raf
+    globals.cancelAnimationFrame = saved.caf
+  }
+})
+
+test('when the frame wins, the timer is cancelled and the flush is not repeated', async () => {
+  const globals = globalThis as Record<string, unknown>
+  const saved = { raf: globals.requestAnimationFrame, caf: globals.cancelAnimationFrame }
+  globals.requestAnimationFrame = (callback: () => void) => { queueMicrotask(callback); return 1 }
+  globals.cancelAnimationFrame = () => {}
+  try {
+    let flushed = 0
+    frameOrTimeout(() => { flushed++ }, 5)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(flushed, 1)
+  } finally {
+    globals.requestAnimationFrame = saved.raf
+    globals.cancelAnimationFrame = saved.caf
+  }
 })

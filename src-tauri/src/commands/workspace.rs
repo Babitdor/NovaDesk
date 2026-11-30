@@ -205,52 +205,69 @@ async fn set_root(
     Ok(info)
 }
 
+/// Runs filesystem work on the blocking pool. These commands are `async`, so a
+/// directory walk, a 12 MiB read or an fsync done inline would hold a runtime
+/// worker, and every other command waiting on it (turn events, approvals) with it.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| AppError::Io(format!("the file task failed: {error}")))?
+}
+
 #[tauri::command]
 pub async fn list_dir(path: String, state: State<'_, AppState>) -> Result<Vec<DirEntry>, AppError> {
     let guard = state.require_guard().await?;
-    let dir = guard.resolve(&path)?;
+    blocking(move || {
+        let dir = guard.resolve(&path)?;
 
-    let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| AppError::from_io(e, &dir))? {
-        let entry = entry.map_err(|e| AppError::Io(e.to_string()))?;
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        entries.push(DirEntry {
-            path: guard.display_relative(&entry.path()),
-            name: entry.file_name().to_string_lossy().into_owned(),
-            is_dir,
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(&dir).map_err(|e| AppError::from_io(e, &dir))? {
+            let entry = entry.map_err(|e| AppError::Io(e.to_string()))?;
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            entries.push(DirEntry {
+                path: guard.display_relative(&entry.path()),
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_dir,
+            });
+        }
+
+        // Directories first, then case-insensitive by name — matches every file tree
+        // the user has ever seen.
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-    }
-
-    // Directories first, then case-insensitive by name — matches every file tree
-    // the user has ever seen.
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    Ok(entries)
+        Ok(entries)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn read_file(path: String, state: State<'_, AppState>) -> Result<String, AppError> {
     let guard = state.require_guard().await?;
-    let file = guard.resolve(&path)?;
+    blocking(move || {
+        let file = guard.resolve(&path)?;
 
-    let meta = std::fs::metadata(&file).map_err(|e| AppError::from_io(e, &file))?;
-    if !meta.is_file() {
-        return Err(AppError::NotAFile(path));
-    }
-    if meta.len() > MAX_READ_BYTES {
-        return Err(AppError::TooLarge(format!(
-            "{path} is {} bytes (limit {MAX_READ_BYTES})",
-            meta.len()
-        )));
-    }
+        let meta = std::fs::metadata(&file).map_err(|e| AppError::from_io(e, &file))?;
+        if !meta.is_file() {
+            return Err(AppError::NotAFile(path));
+        }
+        if meta.len() > MAX_READ_BYTES {
+            return Err(AppError::TooLarge(format!(
+                "{path} is {} bytes (limit {MAX_READ_BYTES})",
+                meta.len()
+            )));
+        }
 
-    let bytes = std::fs::read(&file).map_err(|e| AppError::from_io(e, &file))?;
-    String::from_utf8(bytes).map_err(|_| {
-        AppError::Io("This file is not UTF-8 text. Binary files cannot be edited.".into())
+        let bytes = std::fs::read(&file).map_err(|e| AppError::from_io(e, &file))?;
+        String::from_utf8(bytes).map_err(|_| {
+            AppError::Io("This file is not UTF-8 text. Binary files cannot be edited.".into())
+        })
     })
+    .await
 }
 
 /// Saves only the exact UTF-8 file the editor read, within the current workspace.
@@ -268,7 +285,7 @@ pub async fn save_file(
             "Workspace changed; reopen the file before saving.".into(),
         ));
     }
-    save_text(&guard, &path, &expected, &content)
+    blocking(move || save_text(&guard, &path, &expected, &content)).await
 }
 
 fn save_text(
@@ -389,24 +406,27 @@ pub async fn read_file_data_url(
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
     let guard = state.require_guard().await?;
-    let file = guard.resolve(&path)?;
+    blocking(move || {
+        let file = guard.resolve(&path)?;
 
-    let meta = std::fs::metadata(&file).map_err(|e| AppError::from_io(e, &file))?;
-    if !meta.is_file() {
-        return Err(AppError::NotAFile(path));
-    }
-    let Some(mime) = mime_for(&file) else {
-        return Err(AppError::NotAFile(format!("{path}: not an image")));
-    };
-    if meta.len() > MAX_IMAGE_BYTES {
-        return Err(AppError::TooLarge(format!(
-            "{path} is {} bytes (limit {MAX_IMAGE_BYTES})",
-            meta.len()
-        )));
-    }
+        let meta = std::fs::metadata(&file).map_err(|e| AppError::from_io(e, &file))?;
+        if !meta.is_file() {
+            return Err(AppError::NotAFile(path));
+        }
+        let Some(mime) = mime_for(&file) else {
+            return Err(AppError::NotAFile(format!("{path}: not an image")));
+        };
+        if meta.len() > MAX_IMAGE_BYTES {
+            return Err(AppError::TooLarge(format!(
+                "{path} is {} bytes (limit {MAX_IMAGE_BYTES})",
+                meta.len()
+            )));
+        }
 
-    let bytes = std::fs::read(&file).map_err(|e| AppError::from_io(e, &file))?;
-    Ok(format!("data:{mime};base64,{}", base64(&bytes)))
+        let bytes = std::fs::read(&file).map_err(|e| AppError::from_io(e, &file))?;
+        Ok(format!("data:{mime};base64,{}", base64(&bytes)))
+    })
+    .await
 }
 
 /// Length and mtime only — the preview panel polls this once a second to notice
@@ -439,7 +459,7 @@ pub async fn file_stamp(path: String, state: State<'_, AppState>) -> Result<File
 }
 
 /// The walk behind the pane's Go-to-file box. Bounded three ways — depth, entries
-/// visited, results returned — because it runs on the command thread and a repo
+/// visited, results returned — because it walks a real tree and a repo
 /// with a stray `node_modules` is the normal case, not the exception.
 const SEARCH_MAX_RESULTS: usize = 100;
 const SEARCH_MAX_ENTRIES: usize = 20_000;
@@ -475,7 +495,7 @@ pub async fn search_files(
     if needle.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(search(&guard, &needle))
+    blocking(move || Ok(search(&guard, &needle))).await
 }
 
 /// A stack walk, not recursion: depth is a guard, and a symlink loop is a real
@@ -731,10 +751,25 @@ pub async fn open_path(path: String, state: State<'_, AppState>) -> Result<(), A
 #[cfg(test)]
 mod tests {
     use super::{
-        base64, create_file_in, create_folder_in, delete_in, entry_name, rename_in,
+        base64, blocking, create_file_in, create_folder_in, delete_in, entry_name, rename_in,
         save_sketch_png, save_text, search, MAX_READ_BYTES,
     };
     use crate::{error::AppError, testtmp::TempDir, workspace::WorkspaceGuard};
+
+    #[test]
+    fn blocking_hands_back_the_result_the_error_and_a_panic_as_an_error() {
+        tauri::async_runtime::block_on(async {
+            assert_eq!(blocking(|| Ok(7)).await.unwrap(), 7);
+            let error = blocking::<()>(|| Err(AppError::NotAFile("x".into())))
+                .await
+                .unwrap_err();
+            assert!(matches!(error, AppError::NotAFile(_)));
+            // A panic on the blocking pool must reach the page as an error, not
+            // take the command (and the turn waiting behind it) down with it.
+            let error = blocking::<()>(|| panic!("boom")).await.unwrap_err();
+            assert!(matches!(error, AppError::Io(_)));
+        });
+    }
 
     #[test]
     fn sketch_saves_unique_pngs_and_refuses_invalid_content() {

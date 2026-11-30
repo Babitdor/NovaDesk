@@ -34,6 +34,8 @@ test('every new preference arrives with its default', () => {
   assert.equal(preferences.quickLauncher, false)
   assert.equal(preferences.quickLauncherShortcut, 'CommandOrControl+Shift+N')
   assert.equal(preferences.keepDrafts, false)
+  assert.deepEqual(preferences.compression, { mode: 'off', level: 'full' })
+  assert.deepEqual(preferences.team.council, { targetScore: 9, maxRounds: 10, reviewers: 'auto', startNew: false })
   assert.equal(preferences.askBeforeCrossThread, true)
   assert.deepEqual(preferences.projects, [])
   assert.deepEqual(preferences.scheduleActivity, [])
