@@ -1,5 +1,5 @@
 import { COUNCIL_TARGET_CHOICES, migrateCouncil, type CouncilSettings } from '../lib/council'
-import { CREW, crewRoles, systemPrompt } from '../lib/crew'
+import { CREW, crewRoles, systemPrompt, teamOrder } from '../lib/crew'
 import { AGENTS, type AgentId, type Preferences } from '../lib/settings'
 import { CrewPortrait } from './CrewPortrait'
 import { Group, Toggle } from './SettingsRows'
@@ -30,7 +30,7 @@ export function TeamMembers({ preferences:p, update }: { preferences:Preferences
                 <div className="settings-row">
                   <span><strong>Pipeline workers</strong><small>Which agents run between Nova's plan and the final report.</small></span>
                   <span className="crew-pipeline-roles">
-                    {crewRoles.filter((role) => role !== 'nova').map((role) => {
+                    {teamOrder.filter((role) => role !== 'nova').map((role) => {
                       const enabled = p.team.roles[role] !== false
                       return <label key={role} className="crew-role-toggle">
                         <input type="checkbox" checked={enabled} onChange={(event) => update({
@@ -70,7 +70,7 @@ export function TeamMembers({ preferences:p, update }: { preferences:Preferences
                   onChange={(startNew) => update({ team: { ...p.team, council: { ...p.team.council, startNew } } })} />
               </Group>
               <Group title="Agent personalities">
-              <p className="settings-help">Address a message with @nova, @serena, @ralph, @nora, or @team. Each personality uses the harness, model, and system prompt set here.</p>
+              <p className="settings-help">Address a message with @nova, @serena, @ralph, @nora, @bambi, or @team. Each personality uses the harness, model, and system prompt set here.</p>
               {crewRoles.map((role) => {
                 const profile = p.crew[role] ?? { agent: 'nova' }
                 const actor = CREW[role]
@@ -92,7 +92,7 @@ export function TeamMembers({ preferences:p, update }: { preferences:Preferences
                       onChange={(event) => update({ crew: { ...p.crew, [role]: { ...profile, model: event.target.value } } })} /></label>
                   </div>
                   <label>System prompt<textarea aria-label={actor.name + ' system prompt'} rows={3}
-                    value={profile.systemPrompt ?? systemPrompt(role)} maxLength={2000}
+                    value={profile.systemPrompt ?? systemPrompt(role)} maxLength={8192}
                     placeholder="Use the default personality prompt"
                     onChange={(event) => update({ crew: { ...p.crew, [role]: { ...profile, systemPrompt: event.target.value } } })} /></label>
                 </section>

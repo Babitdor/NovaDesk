@@ -26,7 +26,7 @@ export function teamTools(context:Context) {
     }
     if (name === 'team_delegate' || name === 'team_follow_up') {
       const role = args.role as CrewRole
-      if (sender !== 'nova' || !['nora','serena','ralph'].includes(role) || typeof args.task !== 'string' || !args.task.trim() || args.task.length > 12000) throw new Error('Invalid team assignment')
+      if (sender !== 'nova' || !['nora','serena','ralph','bambi'].includes(role) || typeof args.task !== 'string' || !args.task.trim() || args.task.length > 12000) throw new Error('Invalid team assignment')
       if (context.preferences.team.roles[role] === false) throw new Error('This team member is disabled')
       const harness = context.preferences.crew[role]?.agent ?? 'nova'
       const assignment: TeamStage = { role, harness, model:context.preferences.crew[role]?.model, systemPrompt:context.preferences.crew[role]?.systemPrompt, task:args.task.trim(), assignmentId:crypto.randomUUID(),

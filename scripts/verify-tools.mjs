@@ -270,9 +270,9 @@ try {
   }
   await clickControl('.personality-trigger')
   await waitFor(`document.querySelector('.personality-menu').matches(':popover-open')`, 'Personality menu did not open')
-  assert.equal(await pageEval(`document.querySelectorAll('.personality-menu button > .crew-portrait').length`), 4, 'Individual personality avatars missing')
+  assert.equal(await pageEval(`document.querySelectorAll('.personality-menu button > .crew-portrait').length`), 5, 'Individual personality avatars missing')
   assert.ok(await pageEval(`(async () => { const avatar = document.querySelector('.personality-menu button > .crew-portrait'); const url = getComputedStyle(avatar).backgroundImage.slice(5,-2); const image = new Image(); image.src = url; await image.decode(); const r=avatar.getBoundingClientRect(); return image.naturalWidth > 0 && r.width >= 24 && r.height >= 24 })()`), 'Avatar artwork did not load')
-  assert.equal(await pageEval(`document.querySelectorAll('.personality-menu .crew-team-avatar .crew-portrait').length`), 4, 'Team avatar missing')
+  assert.ok(await pageEval(`!!document.querySelector('.personality-menu [data-mode="team"] .settings-icon')`), 'Team icon missing')
   await clickControl('.personality-menu [data-mode="serena"]')
   await waitFor(`document.querySelector('.personality-trigger > [data-portrait="serena"]') && document.querySelector('.personality-trigger').dataset.mode === 'serena'`, 'Selected avatar did not update')
   await clickControl('.model-trigger')

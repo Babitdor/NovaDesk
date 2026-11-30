@@ -47,5 +47,5 @@ test('parseRetry passes plain replies through untouched', () => {
 test('the pipeline keeps nova as planner and reporter', () => {
   assert.equal(teamOrder[0], 'nova')
   assert.equal(teamOrder.at(-1), 'nova')
-  assert.equal(new Set(teamOrder).size, 4)
+  assert.equal(new Set(teamOrder).size, 5)
 })

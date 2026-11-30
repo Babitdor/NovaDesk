@@ -90,8 +90,10 @@ pub struct Personality {
 
 impl Personality {
     pub fn validate(&self, harness: &str) -> Result<(), AppError> {
-        let supported = matches!(self.role.as_str(), "nova" | "serena" | "ralph" | "nora")
-            && cli::AGENTS.iter().any(|&(id, _)| id == harness);
+        let supported = matches!(
+            self.role.as_str(),
+            "nova" | "serena" | "ralph" | "nora" | "bambi"
+        ) && cli::AGENTS.iter().any(|&(id, _)| id == harness);
         if !supported
             || self.system_prompt.trim().is_empty()
             || self.system_prompt.len() > 8192

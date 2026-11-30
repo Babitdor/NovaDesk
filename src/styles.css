@@ -1128,6 +1128,8 @@ code {
 .crew-portrait[data-portrait='serena'] { --portrait-x: 33.333%; }
 .crew-portrait[data-portrait='ralph'] { --portrait-x: 66.667%; }
 .crew-portrait[data-portrait='nora'] { --portrait-x: 100%; }
+/* Bambi has his own headshot rather than a cell of the team sheet. */
+.crew-portrait[data-portrait='bambi'] { background-image: url('/bambi.webp'); background-position: center 15%; background-size: 135% auto; }
 /* Harness and personality dropdowns share the same chevron. */
 .composer .model-trigger::after, .composer .personality-trigger::after {
   content: '';
@@ -1210,11 +1212,7 @@ code {
   border-radius: var(--radius-chip);
 }
 .composer-menu button > svg, .composer-menu .crew-portrait { --portrait-size: 26px; }
-.crew-team-avatar { display: grid; grid-template-columns: repeat(2, 1fr); width: 26px; height: 26px; flex: none; gap: 1px; }
-.crew-team-avatar .crew-portrait { --portrait-size: 12px; border-radius: 3px; }
-.personality-trigger .crew-team-avatar { width: 20px; height: 20px; }
-.personality-trigger .crew-team-avatar .crew-portrait { --portrait-size: 9px; }
-.composer-menu button > span:not(.crew-portrait, .crew-team-avatar) { flex: 1; min-width: 0; }
+.composer-menu button > span:not(.crew-portrait) { flex: 1; min-width: 0; }
 .composer-menu strong { display: block; font-size: 12px; font-weight: 500; }
 .composer-menu small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .composer-menu button[aria-checked='true'] { background: var(--wash); border-color: var(--line); }
