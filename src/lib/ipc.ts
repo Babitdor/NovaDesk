@@ -233,3 +233,18 @@ export const setApprovalMode = (mode: ApprovalMode) => invoke<void>('set_approva
 
 export const beginTeam = (id: string, limit: number) => invoke<void>('begin_team', { id, limit })
 export const finishTeam = (id: string) => invoke<void>('finish_team', { id })
+
+// --- usage -----------------------------------------------------------
+// Mirrors `UsageReport` in src-tauri/src/commands/usage.rs. Numbers come from
+// each harness's own local logs; `available: false` means the harness keeps
+// nothing readable, not that it used nothing.
+export type UsageTokens = { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number }
+export type UsageRateLimit = { label: string; usedPercent: number; windowMinutes: number | null; resetsAt: number | null }
+export type HarnessUsage = {
+  id: AgentId; name: string; available: boolean; source: string
+  sessions: number; messages: number; total: UsageTokens; lastDay: UsageTokens
+  cost: number | null; lastDayCost: number | null; rateLimits: UsageRateLimit[]
+  lastActivity: number | null; truncated: boolean
+}
+export type UsageReport = { days: number; generatedAt: number; harnesses: HarnessUsage[] }
+export const harnessUsage = (days: number) => invoke<UsageReport>('harness_usage', { days })

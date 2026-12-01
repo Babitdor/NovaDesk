@@ -4493,3 +4493,20 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .files-message { margin: 0; padding: 4px 10px; font-size: 11px; color: var(--muted); }
 .files-message.is-bad { color: var(--proof-ink); }
 
+
+/* Settings → Usage: one block per harness, read from its own session logs. */
+.usage-range { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.usage-range button { padding: var(--settings-control-padding); }
+.usage-row { display: grid; gap: 6px; padding: 12px 15px; }
+.usage-row + .usage-row { border-top: 1px solid var(--settings-rule); }
+.usage-row header { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.usage-row header strong { font-weight: 600; }
+.usage-source { margin-left: auto; font: 500 10.5px/1.3 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--accent); }
+.usage-source.is-missing { color: var(--muted); }
+.usage-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; margin: 2px 0 0; }
+.usage-stats div { min-width: 0; padding: 7px 9px; border: 1px solid var(--settings-rule); border-radius: 7px; }
+.usage-stats dt { color: var(--muted); font-size: 11px; }
+.usage-stats dd { margin: 2px 0 0; font: 500 15px/1.2 var(--f-mono); font-variant-numeric: tabular-nums; }
+.usage-limit { display: grid; grid-template-columns: minmax(0, 9em) minmax(60px, 1fr) auto; align-items: center; gap: 10px; font-size: 12px; }
+.usage-limit meter { width: 100%; height: 8px; }
+.usage-path { overflow-wrap: anywhere; opacity: .8; }

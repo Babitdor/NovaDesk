@@ -12,5 +12,6 @@ pub mod speak;
 pub mod terminal;
 pub mod tools;
 pub mod transcribe;
+pub mod usage;
 pub mod voice;
 pub mod workspace;

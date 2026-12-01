@@ -267,6 +267,7 @@ pub fn run() {
         commands::agent::update_agent,
         commands::agent::agent_capabilities,
         commands::agent::prewarm_nova,
+        commands::usage::harness_usage,
         agent::models::agent_models,
         commands::process::run_command,
         commands::process::kill_process,

@@ -23,6 +23,7 @@ import { appendUser } from './lib/chat'
 import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type CouncilSettings } from './lib/council'
 import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
 import { transcriptMarkdown } from './lib/transcript'
+import { tallyByAgent } from './lib/usage'
 import {
   CREW, addressedCrew, crewPrompt, parseRetry, speakerName, systemPrompt, teamOrder,
   type CrewMode, type CrewRole, type CrewSpeaker, type Handoff,
@@ -1397,7 +1398,7 @@ export default function App() {
       </div>
       {settings && <Settings key={workspace?.root} preferences={preferences} update={update}
         initialSection={settingsPage.section} initialTab={settingsPage.tab}
-        workspace={workspace} onClose={closeSettings} />}
+        workspace={workspace} onClose={closeSettings} usageTally={tallyByAgent(chats)} />}
     </>
   )
 }

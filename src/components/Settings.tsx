@@ -15,10 +15,12 @@ import { ActionButton, SettingsIcon, Group, Toggle } from './SettingsRows'
 import { ToolsSettings } from './ToolsSettings'
 import { TeamMembers } from './TeamMembers'
 import { ConnectionsSettings } from './ConnectionsSettings'
+import { UsageSettings } from './UsageSettings'
+import type { AppTally } from '../lib/usage'
 
 const SECTIONS = [
   ['Recommended', 'sparkles'], ['General', 'settings'], ['Appearance', 'palette'],
-  ['Voice', 'microphone'], ['Agents', 'agents'], ['Schedules', 'clock'],
+  ['Voice', 'microphone'], ['Agents', 'agents'], ['Usage', 'chart'], ['Schedules', 'clock'],
   ['Tools', 'tools'], ['Connections', 'plug'], ['About', 'info'],
 ] as const
 export type Section = typeof SECTIONS[number][0]
@@ -30,11 +32,12 @@ type Props = {
   onClose: () => void
   initialSection: Section
   initialTab: string
+  usageTally?: Partial<Record<AgentId, AppTally>>
 }
 
 const agentIds = Object.keys(AGENTS) as AgentId[]
 
-export function Settings({ preferences: p, update, workspace, onClose, initialSection, initialTab }: Props) {
+export function Settings({ preferences: p, update, workspace, onClose, initialSection, initialTab, usageTally = {} }: Props) {
   const [section, setSection] = useState<Section>(initialSection)
   const [tab, setTab] = useState(initialTab)
   const [statuses, setStatuses] = useState<AgentStatus[]>([])
@@ -376,6 +379,7 @@ export function Settings({ preferences: p, update, workspace, onClose, initialSe
               onChangeSection={changeSection} />
           )}
           {section === 'Connections' && <ConnectionsSettings key={root} workspaceReady={Boolean(root)} />}
+          {section === 'Usage' && <UsageSettings tally={usageTally} />}
           {section === 'Schedules' && <SchedulesSettings preferences={p} update={update} workspace={workspace} />}
           {section === 'Recommended' && <Group title="Set up your workspace">
             <div className="settings-row"><span><strong>Choose your default agent</strong><small>Configure the harness and model used for new tasks.</small></span>
