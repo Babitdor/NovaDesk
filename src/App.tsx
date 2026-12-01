@@ -1602,7 +1602,9 @@ export default function App() {
               </div>
             </div>
           )}
-          <SubagentStrip key={active.id} rows={subagentsOf(active.items, active.state === 'running')} />
+          {/* Keep this key distinct from ChatLog's: duplicate sibling keys make React
+              mount a fresh chat host on every commit and stack ghost transcripts. */}
+          <SubagentStrip key={`subagents-${active.id}`} rows={subagentsOf(active.items, active.state === 'running')} />
           {active.teamRun && <TeamPipeline run={active.teamRun} busy={busy && crewActive}
             onDecision={(decision) => planGate.current?.resolve(decision)}
             onRetry={retryTeamStages} onCancel={(turnId) => void cancelTurn(turnId).catch((error) => setNotice(errorText(error)))} />}
