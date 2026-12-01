@@ -4,6 +4,7 @@ import { addMcpServer, errorText } from '../lib/ipc'
 import { AGENTS, type AgentId } from '../lib/settings'
 import { mcpServers, registerCommandCodeTools, toolsCatalog, type McpDiscovery } from '../lib/tools'
 import { ActionButton, Group } from './SettingsRows'
+import { NovaConnectSettings } from './NovaConnect'
 
 export function ConnectionsSettings({ workspaceReady }: { workspaceReady: boolean }) {
   const [selected, select] = useState<AgentId>('nova')
@@ -61,6 +62,7 @@ export function ConnectionsSettings({ workspaceReady }: { workspaceReady: boolea
   const registered = servers.some((server) => server.name === 'nova-desktop')
 
   return <>
+    <NovaConnectSettings />
     <Group title="MCP servers">
       <div className="settings-row">
         <label htmlFor={id + '-harness'}>Harness</label>

@@ -5,6 +5,7 @@ import { PersonalityPicker } from './PersonalityPicker'
 import { ApprovalPicker } from './ApprovalPicker'
 import { CompressionPicker } from './CompressionPicker'
 import { CouncilPanel } from './CouncilPanel'
+import { NovaConnectPanel } from './NovaConnect'
 import type { CouncilSettings } from '../lib/council'
 import type { Compression } from '../lib/compression'
 import type { ApprovalMode } from '../lib/approval'
@@ -58,6 +59,10 @@ type Props = {
   onApprovalMode: (mode: ApprovalMode) => void
   compression: Compression
   onCompression: (compression: Compression) => void
+  /// NovaConnect: whether paired devices follow this task.
+  novaLinked: boolean
+  onNovaLink: (on: boolean) => void
+  onOpenConnections: () => void
   onSend: (prompt: string) => boolean
   onStop: () => void
 }
@@ -65,7 +70,7 @@ type Props = {
 export function Composer({
   chatId, commands, busy, disabled, agent, model, effort, recentModels, configuredModels, onSelectModel, crewModels,
   hasHistory, work, waiting, obscured, crew, onCrew, onConfigureCrew, council, councilSettings, onCouncil, onCouncilSettings, usage, workspace, workspaceRoot, attachmentRequest, onBrowseFiles, voice,
-  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, compression, onCompression, onSend, onStop,
+  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, compression, onCompression, novaLinked, onNovaLink, onOpenConnections, onSend, onStop,
 }: Props) {
   const composer = useRef<HTMLDivElement>(null)
   const modelButton = useRef<HTMLButtonElement>(null)
@@ -480,6 +485,7 @@ export function Composer({
               : busy || disabled ? 'Stop running tasks and open a folder before entering Plan mode.' : undefined} />
           <CompressionPicker value={compression} onChange={onCompression} />
           <PersonalityPicker crew={crew} onChange={onCrew} disabled={busy} />
+          <NovaConnectPanel linked={novaLinked} onLink={onNovaLink} onOpenSettings={onOpenConnections} />
           <CouncilPanel on={council} settings={councilSettings} disabled={busy} onToggle={onCouncil} onSettings={onCouncilSettings} />
           {crew && <button className="ghost" type="button" disabled={busy} onClick={onConfigureCrew}>Configure</button>}
           <span className="composer-workspace" title={workspace ?? undefined}>{workspace ?? 'no folder'}</span>

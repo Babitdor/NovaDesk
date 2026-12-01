@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'">
+<title>NovaConnect</title>
+<style>
+  :root { --bg: #0f0e14; --panel: #191723; --ink: #ecebf3; --muted: #9a97ab; --line: #2b2838; --accent: #b891f7; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f6f5fa; --panel: #fff; --ink: #19171f; --muted: #66637a; --line: #dedbe8; --accent: #7a4fd6; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 22px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 16px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input, textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; }
+  textarea { min-height: 88px; resize: vertical; }
+  button { margin-top: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; font-weight: 600; }
+  button.secondary { background: transparent; color: var(--ink); border-color: var(--line); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .state { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; border: 1px solid var(--line); }
+  .state[data-state="running"] { border-color: var(--accent); color: var(--accent); }
+  pre { white-space: pre-wrap; word-break: break-word; font: 13px/1.5 ui-monospace, monospace; max-height: 50vh; overflow: auto; margin: 10px 0 0; }
+  [hidden] { display: none !important; }
+  .error { color: #e5484d; font-size: 13px; min-height: 1em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>NovaConnect</h1>
+  <p class="muted" id="who">Follow and message the task linked on your desktop.</p>
+
+  <section id="pair" hidden>
+    <strong>Pair this device</strong>
+    <p class="muted">On the desktop, open Settings → Connections → NovaConnect and choose Pair a device, then enter the code shown there.</p>
+    <label for="code">Pairing code</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+    <label for="name">Device name</label>
+    <input id="name" maxlength="60" placeholder="My phone">
+    <button id="pairButton" type="button">Pair</button>
+    <p class="error" id="pairError" role="alert"></p>
+  </section>
+
+  <section id="task" hidden>
+    <div class="row" style="align-items:center;justify-content:space-between">
+      <strong id="title">No task linked</strong>
+      <span class="state" id="state">idle</span>
+    </div>
+    <p class="muted" id="agent"></p>
+    <pre id="reply"></pre>
+  </section>
+
+  <section id="send" hidden>
+    <label for="message">Message</label>
+    <textarea id="message" maxlength="8000" placeholder="Ask, or steer the running task"></textarea>
+    <div class="row">
+      <button id="sendButton" type="button">Send</button>
+      <button id="stopButton" type="button" class="secondary">Stop task</button>
+      <button id="unpairButton" type="button" class="secondary">Unpair</button>
+    </div>
+    <p class="error" id="sendError" role="alert"></p>
+  </section>
+</main>
+<script>
+(() => {
+  const KEY = 'novaconnect.token'
+  const $ = (id) => document.getElementById(id)
+  let token = null
+  try { token = localStorage.getItem(KEY) } catch {}
+  let timer = null
+
+  async function call(method, path, body) {
+    const headers = { 'Content-Type': 'application/json' }
+    if (token) headers.Authorization = 'Bearer ' + token
+    const response = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined })
+    let data = {}
+    try { data = await response.json() } catch {}
+    if (response.status === 401 && path !== '/api/pair') { forget(); throw new Error('This device was unpaired.') }
+    if (!response.ok) throw new Error(data.error || ('Request failed (' + response.status + ')'))
+    return data
+  }
+
+  function forget() {
+    token = null
+    try { localStorage.removeItem(KEY) } catch {}
+    show()
+  }
+
+  function show() {
+    $('pair').hidden = Boolean(token)
+    $('task').hidden = !token
+    $('send').hidden = !token
+    if (timer) clearInterval(timer)
+    timer = null
+    if (token) { refresh(); timer = setInterval(refresh, 3000) }
+  }
+
+  async function refresh() {
+    try {
+      const data = await call('GET', '/api/status')
+      const task = data.task || {}
+      $('who').textContent = 'Paired as ' + data.device + '.'
+      $('title').textContent = task.title || 'No task linked'
+      $('state').textContent = task.state || 'idle'
+      $('state').dataset.state = task.state || 'idle'
+      $('agent').textContent = task.taskId ? (task.agent || '') + (task.waiting ? ' · waiting for an answer on the desktop' : '') : 'Turn NovaConnect on in a task’s composer on the desktop.'
+      $('reply').textContent = task.lastReply || ''
+      $('sendError').textContent = ''
+    } catch (error) { $('sendError').textContent = error.message }
+  }
+
+  $('pairButton').addEventListener('click', async () => {
+    $('pairError').textContent = ''
+    try {
+      const data = await call('POST', '/api/pair', { code: $('code').value, name: $('name').value || navigator.platform || 'Device' })
+      token = data.token
+      try { localStorage.setItem(KEY, token) } catch {}
+      show()
+    } catch (error) { $('pairError').textContent = error.message }
+  })
+
+  $('sendButton').addEventListener('click', async () => {
+    const text = $('message').value.trim()
+    if (!text) return
+    try {
+      await call('POST', '/api/message', { text })
+      $('message').value = ''
+      refresh()
+    } catch (error) { $('sendError').textContent = error.message }
+  })
+
+  $('stopButton').addEventListener('click', async () => {
+    try { await call('POST', '/api/stop') } catch (error) { $('sendError').textContent = error.message }
+  })
+
+  $('unpairButton').addEventListener('click', async () => {
+    try { await call('POST', '/api/unpair') } catch {}
+    forget()
+  })
+
+  show()
+})()
+</script>
+</body>
+</html>

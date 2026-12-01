@@ -80,15 +80,15 @@ async fn handle(mut stream: TcpStream, config: &Config) -> std::io::Result<()> {
     write_response(&mut stream, status, &body).await
 }
 
-struct Request {
-    method: String,
-    path: String,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -96,7 +96,7 @@ impl Request {
     }
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
+pub(crate) async fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
     let mut buffer = Vec::with_capacity(1024);
     let head_end = loop {
         if let Some(index) = find(&buffer, b"\r\n\r\n") {
@@ -382,7 +382,7 @@ async fn write_response(stream: &mut TcpStream, status: u16, body: &Value) -> st
 
 /// The token is not a password, but comparing it in variable time would still
 /// tell a patient local process how much of it is right.
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }

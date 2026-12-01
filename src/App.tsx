@@ -24,6 +24,7 @@ import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type Co
 import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
 import { transcriptMarkdown } from './lib/transcript'
 import { tallyByAgent } from './lib/usage'
+import { lastReply, publishNovaConnect } from './lib/novaconnect'
 import {
   CREW, addressedCrew, crewPrompt, parseRetry, speakerName, systemPrompt, teamOrder,
   type CrewMode, type CrewRole, type CrewSpeaker, type Handoff,
@@ -39,6 +40,7 @@ import {
 } from './lib/ipc'
 import { MAX_CHATS, createChat, forkChat, startChat, load, routeEvent, save, taskModel, titleFromPrompt, type Chat, type Column } from './lib/sessions'
 import { startToolBridge, type ToolHandler } from './lib/toolBridge'
+import { invoke } from '@tauri-apps/api/core'
 import type { BrowserTarget } from './components/BrowserPane'
 import { setDisabledSkills } from './lib/tools'
 import { taskTools } from './lib/tasks'
@@ -51,6 +53,8 @@ import {
 import { allNovaSlashCommands, desktopSlashCommands, novaSlashCommands } from './lib/slash'
 
 const WORKSPACE_KEY = 'nova.desktop.workspace'
+/// The one task NovaConnect devices follow, kept across restarts.
+const NOVACONNECT_KEY = 'nova.novaconnect.task'
 type Running = { turnId: string; chatId: string; role?: CrewRole; iteration?: number }
 
 /// The task rows the widget and the quick launcher both report: the one turn
@@ -143,6 +147,16 @@ export default function App() {
   const panelWidth = clamp(preferredPanelWidth, panelMin, panelMax(sidebarOpen ? railWidth : railCollapsed, viewport.width))
   const dockHeight = preferredDockHeight === null ? null : clamp(preferredDockHeight, dockMin, dockMax(viewport.height))
   const [interrupts, setInterrupts] = useState<InterruptRequest[]>([])
+  const [linkedTask, setLinkedTask] = useState<string | null>(() => {
+    try { return localStorage.getItem(NOVACONNECT_KEY) } catch { return null }
+  })
+  const linkTask = (chatId: string | null) => {
+    setLinkedTask(chatId)
+    try {
+      if (chatId) localStorage.setItem(NOVACONNECT_KEY, chatId)
+      else localStorage.removeItem(NOVACONNECT_KEY)
+    } catch { /* the link still holds for this session */ }
+  }
   const [replyPending, setReplyPending] = useState(false)
   // Chat is the transcript with no panel, so one state answers both questions the
   // shell used to keep in two: which pane is showing, and whether it is open.
@@ -1158,7 +1172,10 @@ export default function App() {
       })(name, args)
       if (name === 'deliver_queued_message') {
         if (typeof args.chatId !== 'string' || typeof args.text !== 'string') throw new Error('Invalid queued message')
-        if (await startIn(args.chatId, args.text)) return true
+        // The queue is keyed by the id the turn ran under, which is the
+        // connection id after a harness switch; the rail knows the task id.
+        const target = chats.find((chat) => chat.id === args.chatId || chat.connectionId === args.chatId)?.id ?? args.chatId
+        if (await startIn(target, args.text)) return true
         const message = 'A queued message could not start and will stay in the queue.'
         setNotice(message)
         throw new Error(message)
@@ -1194,6 +1211,67 @@ export default function App() {
       if (dispose) dispose()
     }
   }, [])
+  /// NovaConnect: paired devices read a small snapshot of the linked task.
+  /// Streaming changes the chat on every delta, so publishing waits for a
+  /// quiet half second instead of crossing IPC per token.
+  const linkedChat = linkedTask ? chats.find((chat) => chat.id === linkedTask) : undefined
+  const linkedWaiting = Boolean(linkedChat && interrupts.some((request) => request.chatId === linkedChat.id))
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void publishNovaConnect(linkedChat ? {
+        taskId: linkedChat.id, title: linkedChat.title, state: linkedChat.state,
+        agent: AGENTS[linkedChat.agent ?? 'nova']?.name ?? String(linkedChat.agent ?? ''),
+        lastReply: lastReply(linkedChat.items), waiting: linkedWaiting,
+      } : null).catch(() => {})
+    }, 500)
+    return () => clearTimeout(timer)
+  }, [linkedChat, linkedWaiting])
+  /// A linked task that was deleted unlinks itself.
+  useEffect(() => {
+    if (linkedTask && !chats.some((chat) => chat.id === linkedTask)) queueMicrotask(() => linkTask(null))
+  })
+
+  const novaConnectRef = useRef<(kind: 'message' | 'stop', payload: { deviceName?: string; text?: string }) => void>(() => {})
+  useEffect(() => {
+    novaConnectRef.current = (kind, payload) => {
+      const chat = linkedTask ? chats.find((entry) => entry.id === linkedTask) : undefined
+      if (!chat) return
+      const from = payload.deviceName ? ` from ${payload.deviceName}` : ''
+      const note = (message: string) => setChats((previous) => routeEvent(previous, chat.id, { type: 'notice', level: 'info', message }))
+      if (kind === 'stop') {
+        if (live.current?.chatId === chat.id || crewRun.current?.chatId === chat.id) {
+          note('NovaConnect: stop requested' + from + '.')
+          stopTurn()
+        }
+        return
+      }
+      const text = (payload.text ?? '').trim()
+      if (!text) return
+      const runningHere = live.current?.chatId === chat.id || crewRun.current?.chatId === chat.id
+      if (!runningHere) {
+        void startIn(chat.id, text).then((started) => {
+          if (!started) {
+            void invoke('queue_message', { taskId: chat.connectionId ?? chat.id, text })
+              .then(() => note('NovaConnect: a message' + from + ' is queued until the running task finishes.'))
+              .catch((error) => setNotice(errorText(error)))
+          }
+        })
+        return
+      }
+      void invoke('queue_message', { taskId: chat.connectionId ?? chat.id, text })
+        .then(() => note('NovaConnect: a message' + from + ' is queued for when this turn ends.'))
+        .catch((error) => setNotice(errorText(error)))
+    }
+  })
+  useEffect(() => {
+    const message = listen<{ deviceName: string; text: string }>('novaconnect:message', ({ payload }) => novaConnectRef.current('message', payload))
+    const stop = listen<{ deviceName: string }>('novaconnect:stop', ({ payload }) => novaConnectRef.current('stop', payload))
+    return () => {
+      void message.then((off) => off()).catch(() => {})
+      void stop.then((off) => off()).catch(() => {})
+    }
+  }, [])
+
   const bridge = bridgeQueue.find((request) => request.needsApproval)
   /// Read only to keep the transport dock from repeating the buttons the reply
   /// row is already showing; the row itself owns pause and stop.
@@ -1381,6 +1459,8 @@ export default function App() {
             attachmentRequest={attachmentRequest} onBrowseFiles={() => selectView('Files')}
             approvalMode={preferences.approvalMode} onApprovalMode={(approvalMode) => update({ approvalMode })}
             compression={preferences.compression} onCompression={(compression) => update({ compression })}
+            novaLinked={linkedTask === active.id} onNovaLink={(on) => linkTask(on ? active.id : null)}
+            onOpenConnections={() => openSettings('Connections')}
             keepDrafts={preferences.keepDrafts} onSend={submit} onStop={stopTurn} />
           <TerminalDock key={workspace?.root} dock={dock} height={dockHeight} onDock={setDock} onHeight={setDockHeight}
             workspaceReady={!!workspace} obscured={settings} spawn={shellToSpawn} />

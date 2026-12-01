@@ -3,6 +3,7 @@ mod commands;
 mod error;
 mod events;
 mod http;
+mod novaconnect;
 mod proc;
 mod recovery;
 pub mod speak;
@@ -78,6 +79,8 @@ pub struct AppState {
     /// Empty until the first preview asks for it, because most sessions never
     /// open one.
     pub preview: commands::preview::PreviewSlot,
+    /// Paired devices and the opt-in LAN listener; see novaconnect.rs.
+    pub novaconnect: novaconnect::NovaConnect,
 }
 
 impl AppState {
@@ -109,6 +112,7 @@ impl AppState {
             speak_downloads: Arc::new(Mutex::new(HashMap::new())),
             tools: tools::ToolsState::default(),
             preview: Arc::new(Mutex::new(None)),
+            novaconnect: novaconnect::NovaConnect::default(),
         }
     }
 
@@ -268,6 +272,12 @@ pub fn run() {
         commands::agent::agent_capabilities,
         commands::agent::prewarm_nova,
         commands::usage::harness_usage,
+        commands::novaconnect::novaconnect_status,
+        commands::novaconnect::novaconnect_set_enabled,
+        commands::novaconnect::novaconnect_pair,
+        commands::novaconnect::novaconnect_cancel_pairing,
+        commands::novaconnect::novaconnect_forget,
+        commands::novaconnect::novaconnect_publish,
         agent::models::agent_models,
         commands::process::run_command,
         commands::process::kill_process,
@@ -354,8 +364,12 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>().inner().clone();
-                if let Err(err) = tools::server::start(handle.clone(), state).await {
+                if let Err(err) = tools::server::start(handle.clone(), state.clone()).await {
                     eprintln!("Nova Desktop Tools are unavailable: {err}");
+                }
+                // NovaConnect listens only if the user switched it on before.
+                if let Ok(data) = handle.path().app_data_dir() {
+                    state.novaconnect.restore(&handle, &data).await;
                 }
             });
             Ok(())
