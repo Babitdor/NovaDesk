@@ -1254,6 +1254,7 @@ fn normalize(id: &str, frame: &Value, sink: &EventSink, frames: &mut cli::Frames
                 _ => {}
             }
         }
+        "claude" if cli::claude_subagent_frame(frame, sink) => {}
         "claude" => {
             if frame["type"] == "result" {
                 if let (Some(input), Some(output)) = (
@@ -1272,6 +1273,9 @@ fn normalize(id: &str, frame: &Value, sink: &EventSink, frames: &mut cli::Frames
                 cli::handle_frame(id, frame, sink, frames);
             } else if let Some(blocks) = frame["message"]["content"].as_array() {
                 for block in blocks.iter().filter(|b| b["type"] == "tool_use") {
+                    if cli::claude_subagent_dispatch(block, sink) {
+                        continue;
+                    }
                     let _ = sink.send(AgentEvent::ToolCall {
                         call_id: block["id"].as_str().unwrap_or_default().into(),
                         name: block["name"].as_str().unwrap_or("Tool").into(),

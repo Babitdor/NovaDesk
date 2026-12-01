@@ -94,12 +94,18 @@ export function applyEvent(items: ChatItem[], event: AgentEvent, speaker?: CrewS
         { id: nextId(), kind: 'tool', callId: speaker ? speaker.stage + event.callId : event.callId,
           label: speaker ? speakerName(speaker) + ' · ' + event.name : event.name, input: event.input, speaker },
       ]
-    case 'toolResult':
+    case 'toolResult': {
+      const callId = speaker ? speaker.stage + event.callId : event.callId
+      // A harness that announced this call as a subagent (Claude's Task tool)
+      // closes it with an ordinary tool result; the subagent row takes it.
+      const target = items.some((item) => item.kind === 'tool' && item.callId === callId)
+        ? callId : (speaker?.stage ?? '') + 'subagent:' + event.callId
       return items.map((item) =>
-        item.kind === 'tool' && item.callId === (speaker ? speaker.stage + event.callId : event.callId)
-          ? { ...item, ok: event.ok, output: event.output }
+        item.kind === 'tool' && item.callId === target
+          ? { ...item, ok: event.ok, output: event.output, finished: true }
           : item,
       )
+    }
     case 'processOutput': {
       const index = items.findLastIndex((item) => item.kind === 'tool' && item.speaker?.stage === speaker?.stage)
       return items.map((item, at) => at === index && item.kind === 'tool'
@@ -122,9 +128,12 @@ export function applyEvent(items: ChatItem[], event: AgentEvent, speaker?: CrewS
       }
       const finished = event.status !== 'running'
       const suffix = finished && event.durationMs ? ` · ${Math.round(event.durationMs / 1000)}s` : ''
-      return items.map((item, at) => at === index && item.kind === 'tool'
-        ? { ...item, label: label + suffix, ok: finished ? !/error|fail|cancel/i.test(event.status) : undefined }
-        : item)
+      return items.map((item, at) => {
+        if (at !== index || item.kind !== 'tool') return item
+        // A bare status update keeps the name the dispatch gave the row.
+        const base = event.label || event.subagentType ? label : item.label.replace(/ · \d+s$/, '')
+        return { ...item, label: base + suffix, ok: finished ? !/error|fail|cancel/i.test(event.status) : undefined }
+      })
     }
     case 'subagentPreview': {
       const callId = (speaker?.stage ?? '') + 'subagent:' + event.taskId

@@ -43,6 +43,8 @@ async function runTurn(args) {
     send({ type: 'approvalResolved', interruptId: 'i1' })
     if (!approved) { send({ type: 'turnFinished', reason: 'cancelled' }); return }
   }
+  // Extra events (subagents, tool calls) a test scripts ahead of the reply.
+  for (const event of plan.events ?? []) { send(event); await wait(plan.deltaMs) }
   // A test can script the reply per prompt: `window.__fake.respond = (prompt) => '...'`.
   const reply = typeof fake.respond === 'function' ? String(fake.respond(args.prompt) ?? '') : plan.reply
   for (const word of reply.split(/(?<= )/)) {

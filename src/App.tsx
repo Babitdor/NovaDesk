@@ -19,6 +19,8 @@ import { nextTeamBatch } from './lib/teamSchedule'
 import { TeamPipeline } from './components/TeamPipeline'
 import { ViewSwitcher } from './components/ViewSwitcher'
 import { RunningAgents, type BackgroundRun } from './components/RunningAgents'
+import { SubagentStrip } from './components/SubagentStrip'
+import { subagentsOf } from './lib/subagents'
 import { appendSteer, appendUser } from './lib/chat'
 import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type CouncilSettings } from './lib/council'
 import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
@@ -60,16 +62,23 @@ type Running = { turnId: string; chatId: string; role?: CrewRole; iteration?: nu
 /// The task rows the widget and the quick launcher both report: the one turn
 /// that is running, or none. It is a function rather than a hook because two
 /// different effects need the same three fields.
+/// " · 2 subagents" while a task's latest turn has subagents still working.
+function subagentNote(chat?: Chat) {
+  const count = chat ? subagentsOf(chat.items, chat.state === 'running').filter((row) => row.status === 'running').length : 0
+  return count ? ` · ${count} subagent${count === 1 ? '' : 's'}` : ''
+}
+
 function activeRuns(running: Running | null, chats: Chat[], background: BackgroundRun[] = []) {
   const title = (chatId: string) => chats.find((entry) => entry.id === chatId)?.title ?? 'Task'
   return [
     ...(running ? [{
       chatId: running.chatId,
       title: title(running.chatId),
-      work: running.role ? CREW[running.role].name : 'Working',
+      work: (running.role ? CREW[running.role].name : 'Working') + subagentNote(chats.find((entry) => entry.id === running.chatId)),
     }] : []),
     ...background.filter((run) => run.status === 'running').map((run) => ({
-      chatId: run.chatId, title: title(run.chatId), work: 'Background · ' + (AGENTS[run.agent]?.name ?? run.agent),
+      chatId: run.chatId, title: title(run.chatId),
+      work: 'Background · ' + (AGENTS[run.agent]?.name ?? run.agent) + subagentNote(chats.find((entry) => entry.id === run.chatId)),
     })),
   ]
 }
@@ -1555,6 +1564,7 @@ export default function App() {
               </div>
             </div>
           )}
+          <SubagentStrip key={active.id} rows={subagentsOf(active.items, active.state === 'running')} />
           {active.teamRun && <TeamPipeline run={active.teamRun} busy={busy && crewActive}
             onDecision={(decision) => planGate.current?.resolve(decision)}
             onRetry={retryTeamStages} onCancel={(turnId) => void cancelTurn(turnId).catch((error) => setNotice(errorText(error)))} />}

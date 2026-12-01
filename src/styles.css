@@ -4547,3 +4547,18 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .agent-done { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
 .agent-done[data-status='completed'] { background: #3fb950; }
 .agent-done[data-status='failed'] { background: var(--proof, #e5484d); }
+
+/* Subagents the harness spawned this turn, above the composer. */
+.subagent-strip { width: var(--conversation-size); margin: 0 auto 8px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--radius-chip, 8px); background: var(--panel); font-size: 12px; max-height: 40vh; overflow: auto; }
+.subagent-strip ul { list-style: none; margin: 0; padding: 0 10px 8px; display: grid; gap: 6px; }
+.subagent-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; text-align: left; letter-spacing: normal; color: var(--ink); }
+.subagent-head span:not([class]) { color: var(--muted); }
+.subagent-chevron { margin-left: auto; color: var(--muted); }
+.subagent-strip li { border-top: 1px solid var(--line); padding-top: 6px; min-width: 0; }
+.subagent-row { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 0; text-align: left; letter-spacing: normal; color: var(--ink); min-width: 0; }
+.subagent-row strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.subagent-status { flex: none; font: 500 10px/1.4 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.subagent-strip li[data-status='running'] .subagent-status { color: var(--accent); }
+.subagent-strip li[data-status='failed'] .subagent-status { color: var(--proof-ink, #e5484d); }
+.subagent-preview, .subagent-detail { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.45 var(--f-mono); color: var(--muted); }
+.subagent-detail { max-height: 30vh; overflow: auto; color: var(--ink); }

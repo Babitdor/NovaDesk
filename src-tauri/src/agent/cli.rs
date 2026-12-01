@@ -1063,6 +1063,83 @@ pub(super) fn reasoning<'a>(id: &str, frame: &'a Value) -> Option<&'a str> {
     value.as_str().filter(|text| !text.is_empty())
 }
 
+/// Claude Code runs subagents through its `Task` tool (`Agent` in newer
+/// releases). The dispatch is announced as a subagent row instead of a tool
+/// call; the generic tool result closes it, because the page falls back to the
+/// subagent row when no tool row carries that id.
+pub(super) fn claude_subagent_dispatch(block: &Value, sink: &EventSink) -> bool {
+    if block["type"] != "tool_use" || !matches!(block["name"].as_str(), Some("Task" | "Agent")) {
+        return false;
+    }
+    let Some(id) = block["id"].as_str() else {
+        return false;
+    };
+    let input = &block["input"];
+    let _ = sink.send(AgentEvent::SubagentTask {
+        task_id: id.into(),
+        status: "running".into(),
+        label: input["description"].as_str().map(|label| clip(label, 120)),
+        subagent_type: input["subagent_type"].as_str().map(str::to_owned),
+        duration_ms: None,
+    });
+    if let Some(prompt) = input["prompt"].as_str() {
+        let _ = sink.send(AgentEvent::SubagentPreview {
+            task_id: id.into(),
+            text: format!("Task: {}\n", clip(prompt, 1_000)),
+        });
+    }
+    true
+}
+
+/// A frame produced inside a Claude subagent carries the dispatching tool
+/// call's id as `parent_tool_use_id`. Its text and tool calls become that
+/// subagent's live preview instead of leaking into the main reply. Returns
+/// whether the frame was a subagent frame (and so must not be handled again).
+pub(super) fn claude_subagent_frame(frame: &Value, sink: &EventSink) -> bool {
+    let Some(parent) = frame["parent_tool_use_id"].as_str() else {
+        return false;
+    };
+    let mut preview = String::new();
+    match frame["type"].as_str() {
+        Some("assistant") => {
+            for block in frame["message"]["content"].as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("text") => {
+                        if let Some(text) = block["text"].as_str() {
+                            preview.push_str(text);
+                            preview.push('\n');
+                        }
+                    }
+                    Some("tool_use") => {
+                        let input = block["input"].to_string();
+                        preview.push_str(&format!(
+                            "→ {} {}\n",
+                            block["name"].as_str().unwrap_or("tool"),
+                            clip(&input, 160)
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some("user") => {
+            for block in frame["message"]["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_result" && block["is_error"] == true {
+                    preview.push_str("✗ tool error\n");
+                }
+            }
+        }
+        _ => {}
+    }
+    if !preview.is_empty() {
+        let _ = sink.send(AgentEvent::SubagentPreview {
+            task_id: parent.into(),
+            text: clip(&preview, 8_000),
+        });
+    }
+    true
+}
+
 pub(super) fn handle_frame(id: &str, frame: &Value, sink: &EventSink, state: &mut Frames) {
     if let Some(text) = reasoning(id, frame) {
         let _ = sink.send(AgentEvent::ReasoningDelta {
@@ -1221,11 +1298,13 @@ pub(super) fn handle_frame(id: &str, frame: &Value, sink: &EventSink, state: &mu
         ("pi", "message_end") if frame["message"]["stopReason"] == "error" => {
             *failure = frame["message"]["errorMessage"].as_str().map(str::to_owned)
         }
+        ("claude", _) if claude_subagent_frame(frame, sink) => {}
         ("claude", "assistant") => {
             if let Some(blocks) = frame["message"]["content"].as_array() {
                 for block in blocks {
                     match block["type"].as_str() {
                         Some("text") => text(&block["text"]),
+                        Some("tool_use") if claude_subagent_dispatch(block, sink) => {}
                         Some("tool_use") => call(&block["id"], &block["name"], &block["input"]),
                         _ => {}
                     }
@@ -1310,6 +1389,57 @@ pub(super) fn handle_frame(id: &str, frame: &Value, sink: &EventSink, state: &mu
             text(value);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod subagent_tests {
+    use super::*;
+    use crate::events::testutil::collect_events;
+
+    #[test]
+    fn claude_task_calls_become_subagent_rows_and_their_frames_previews() {
+        let (sink, events) = collect_events();
+        let block = json!({"type":"tool_use","id":"toolu_1","name":"Task","input":{"description":"Find the bug","subagent_type":"general-purpose","prompt":"Look in src"}});
+        assert!(claude_subagent_dispatch(&block, &sink));
+        assert!(!claude_subagent_dispatch(
+            &json!({"type":"tool_use","id":"t2","name":"Bash","input":{}}),
+            &sink
+        ));
+        let inner = json!({"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"Reading files"},{"type":"tool_use","name":"Read","input":{"path":"a.rs"}}]}});
+        assert!(claude_subagent_frame(&inner, &sink));
+        assert!(!claude_subagent_frame(
+            &json!({"type":"assistant","parent_tool_use_id":null}),
+            &sink
+        ));
+        let events = events.lock().unwrap();
+        assert!(
+            matches!(&events[0], AgentEvent::SubagentTask { task_id, label, subagent_type, .. }
+            if task_id == "toolu_1" && label.as_deref() == Some("Find the bug") && subagent_type.as_deref() == Some("general-purpose"))
+        );
+        assert!(
+            matches!(&events[1], AgentEvent::SubagentPreview { text, .. } if text.contains("Look in src"))
+        );
+        assert!(
+            matches!(&events[2], AgentEvent::SubagentPreview { task_id, text } if task_id == "toolu_1" && text.contains("Reading files") && text.contains("→ Read"))
+        );
+    }
+
+    #[test]
+    fn a_subagent_frame_never_reaches_the_main_reply() {
+        let (sink, events) = collect_events();
+        let mut frames = Frames::default();
+        handle_frame(
+            "claude",
+            &json!({"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"inner"}]}}),
+            &sink,
+            &mut frames,
+        );
+        assert!(!events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, AgentEvent::MessageDelta { .. })));
     }
 }
 
