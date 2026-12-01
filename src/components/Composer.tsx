@@ -59,6 +59,10 @@ type Props = {
   onApprovalMode: (mode: ApprovalMode) => void
   compression: Compression
   onCompression: (compression: Compression) => void
+  /// While a turn runs: 'live' injects text into it, 'queue' holds it until the
+  /// turn ends (the harness cannot take input mid-turn), 'none' sends nothing.
+  steering: 'live' | 'queue' | 'none'
+  onSteer: (text: string) => Promise<boolean>
   /// NovaConnect: whether paired devices follow this task.
   novaLinked: boolean
   onNovaLink: (on: boolean) => void
@@ -70,7 +74,7 @@ type Props = {
 export function Composer({
   chatId, commands, busy, disabled, agent, model, effort, recentModels, configuredModels, onSelectModel, crewModels,
   hasHistory, work, waiting, obscured, crew, onCrew, onConfigureCrew, council, councilSettings, onCouncil, onCouncilSettings, usage, workspace, workspaceRoot, attachmentRequest, onBrowseFiles, voice,
-  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, compression, onCompression, novaLinked, onNovaLink, onOpenConnections, onSend, onStop,
+  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, compression, onCompression, steering, onSteer, novaLinked, onNovaLink, onOpenConnections, onSend, onStop,
 }: Props) {
   const composer = useRef<HTMLDivElement>(null)
   const modelButton = useRef<HTMLButtonElement>(null)
@@ -323,6 +327,19 @@ export function Composer({
     input.current?.focus()
   }
 
+  const [steeringBusy, setSteeringBusy] = useState(false)
+  /// Mid-turn guidance: the draft goes to the running turn (or its queue) and is
+  /// cleared only once the harness, or the queue, has accepted it.
+  const steerNow = async () => {
+    const target = chatId
+    const text = (draftsRef.current[target] ?? '').trim()
+    if (!text || steeringBusy || steering === 'none') return
+    setSteeringBusy(true)
+    try {
+      if (await onSteer(text) && (draftsRef.current[target] ?? '').trim() === text) setDraftFor(target, '')
+    } finally { setSteeringBusy(false) }
+  }
+
   const submit = () => {
     const text = draft.trim()
     const address = addressedCrew(text)
@@ -350,6 +367,10 @@ export function Composer({
       setDraft('/')
       openMenu()
       input.current?.focus()
+      return
+    }
+    if (busy && text && !text.startsWith('/') && steering !== 'none') {
+      void steerNow()
       return
     }
     // A slash command takes no paths, so they stay in the tray for the next real
@@ -408,7 +429,8 @@ export function Composer({
       <textarea ref={input} rows={1} value={draft} aria-label="Prompt"
         aria-autocomplete="list" aria-controls={menuOpen ? menuId : undefined}
         aria-activedescendant={highlighted >= 0 ? optionId(highlighted) : undefined}
-        placeholder={!workspace ? 'Open a folder to begin' : `Ask ${recipient} · @ for agents · / for commands`}
+        placeholder={!workspace ? 'Open a folder to begin' : busy && steering === 'live' ? `Steer ${backend} while it works · Enter sends now`
+          : busy && steering === 'queue' ? 'Queue a follow-up for when this turn ends' : `Ask ${recipient} · @ for agents · / for commands`}
         onChange={(event) => {
           const text = event.target.value
           setDraft(text)
@@ -494,9 +516,18 @@ export function Composer({
           </span>}
         </span>
         <AttachmentMenu disabled={!workspace || disabled} busy={attaching} onChoose={kind => void attach(kind)} />
-        {busy ? (
+        {busy ? (<>
+          {steering !== 'none' && draft.trim() && !draft.trimStart().startsWith('/') && (
+            <button type="button" className="steer" data-mode={steering} disabled={steeringBusy}
+              title={steering === 'live'
+                ? 'Send this to the running turn now; the agent picks it up at its next step'
+                : `${backend} cannot take input mid-turn, so this waits in the queue and starts when the turn ends`}
+              onClick={() => void steerNow()}>
+              {steeringBusy ? 'Sending…' : steering === 'live' ? 'Steer' : 'Queue'}
+            </button>
+          )}
           <button type="button" className="stop" onClick={onStop}>Stop</button>
-        ) : (
+        </>) : (
           <button type="button" className="send" onClick={submit} disabled={disabled && !draft.trimStart().startsWith('/')}>Send</button>
         )}
       </div>

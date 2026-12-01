@@ -66,6 +66,16 @@ export const startTurn = (
 
 export const cancelTurn = (turnId: string) => invoke<boolean>('cancel_turn', { turnId })
 
+/// Guidance for a running turn. Rejects when the harness cannot take input
+/// mid-turn; callers check `agentCapabilities()[id].steering` first.
+export const steerTurn = (turnId: string, text: string) => invoke<void>('steer_turn', { turnId, text })
+
+/// What each harness's current session negotiated (steering, permissions…).
+export const agentCapabilities = () => invoke<Record<string, HarnessCapabilities>>('agent_capabilities')
+
+/// Holds a message for a task until its running turn ends; Rust starts it then.
+export const queueMessage = (taskId: string, text: string) => invoke<unknown>('queue_message', { taskId, text })
+
 /// Answers a backend that is blocked on a decision; the turn stays open until
 /// this resolves.
 export const respondApproval = (turnId: string, interruptId: string, reply: InterruptReply) =>

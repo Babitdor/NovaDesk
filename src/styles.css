@@ -4528,3 +4528,9 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .novaconnect-menu .novaconnect-devices li { padding: 6px 0; }
 .novaconnect-devices li > span:nth-child(2) { flex: 1; min-width: 0; }
 .novaconnect-devices small { display: block; color: var(--muted); font-size: 11.5px; }
+
+/* Steering: guidance into a running turn, next to Stop. */
+.composer-meta > .steer { margin-left: auto; border-color: var(--accent-line); color: var(--accent); }
+.composer-meta > .steer[data-mode='queue'] { border-color: var(--line); color: var(--ink); }
+.composer-meta > .steer + .stop { margin-left: 0; }
+.msg-user[data-steered='true'] { border-style: dashed; }

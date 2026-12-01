@@ -48,3 +48,11 @@ test('one teammate finishing does not end another teammate’s thinking or tools
   assert.equal(items[1].kind === 'tool' && items[1].finished, undefined)
   assert.equal(items[2].kind === 'thinking' && items[2].active, true)
 })
+
+test('steering is recorded as the user speaking without opening a turn', async () => {
+  const { appendSteer } = await import('./chat.ts')
+  const items = appendSteer([], 'use the other API')
+  assert.equal(items.length, 1)
+  assert.equal(items[0].kind, 'user')
+  assert.equal(items[0].kind === 'user' && items[0].steered, true)
+})

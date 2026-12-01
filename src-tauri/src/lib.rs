@@ -262,6 +262,7 @@ pub fn run() {
         commands::preview::preview_open,
         commands::agent::start_turn,
         commands::agent::cancel_turn,
+        commands::agent::steer_turn,
         commands::agent::respond_approval,
         commands::agent::set_auto_approve,
         commands::agent::set_approval_mode,

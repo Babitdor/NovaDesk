@@ -476,6 +476,35 @@ pub async fn update_agent(id: String, app: AppHandle) -> Result<cli::AgentUpdate
     cli::update(&id, &status_cwd(&app)).await
 }
 
+/// Sends guidance to a running turn without ending it. Only harnesses whose
+/// session negotiated live steering accept it (Nova when its CLI advertises
+/// it, Pi, Codex); for the rest the composer queues the message instead, so
+/// this refuses rather than pretending the text arrived.
+#[tauri::command]
+pub async fn steer_turn(
+    turn_id: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let text = text.trim().to_owned();
+    if text.is_empty() || text.len() > 32 * 1024 || text.contains('\0') {
+        return Err(AppError::Agent("Enter steering text of 1 to 32 KiB".into()));
+    }
+    let agent = state
+        .turns
+        .lock()
+        .expect("turns mutex poisoned")
+        .get(&turn_id)
+        .map(|turn| turn.agent.clone())
+        .ok_or_else(|| AppError::Agent("That turn has already finished".into()))?;
+    if !agent.capabilities().steering {
+        return Err(AppError::Agent(
+            "This harness cannot take guidance mid-turn; the message was not sent".into(),
+        ));
+    }
+    agent.steer(&turn_id, &text).await
+}
+
 #[tauri::command]
 pub async fn cancel_turn(turn_id: String, state: State<'_, AppState>) -> Result<bool, AppError> {
     Ok(state.cancel_turn(&turn_id))

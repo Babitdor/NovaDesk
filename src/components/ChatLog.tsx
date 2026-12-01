@@ -45,7 +45,8 @@ const ConversationItem = memo(function ConversationItem({ item, markdown, backen
   const [copy, setCopy] = useState('')
   switch (item.kind) {
     case 'user':
-      return <div className="msg msg-user">
+      return <div className="msg msg-user" data-steered={item.steered ? 'true' : undefined}>
+        {item.steered && <small className="message-recipient">Steering · sent mid-turn</small>}
         {item.recipient && <small className="message-recipient">@{item.recipient === 'team' ? 'Team' : CREW[item.recipient].name}</small>}
         {item.text}
       </div>
@@ -131,7 +132,7 @@ export function ChatLog({ items, busy, markdown, backend, workspaceReady, compac
     return () => observer.disconnect()
   }, [scrollToLatest])
 
-  const latestTurn = items.slice(items.findLastIndex((item) => item.kind === 'user') + 1)
+  const latestTurn = items.slice(items.findLastIndex((item) => item.kind === 'user' && !item.steered) + 1)
   const waitingForProgress = busy && !latestTurn.some((item) => item.kind === 'thinking' || item.kind === 'tool' || item.kind === 'assistant')
 
   return (

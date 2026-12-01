@@ -2,7 +2,8 @@ import type { AgentEvent } from './events'
 import { speakerName, type CrewMode, type CrewSpeaker } from './crew.ts'
 
 export type ChatItem =
-  | { id: string; kind: 'user'; text: string; recipient?: CrewMode }
+  /// `steered`: guidance sent into a running turn, not the start of a new one.
+  | { id: string; kind: 'user'; text: string; recipient?: CrewMode; steered?: boolean }
   | { id: string; kind: 'thinking'; text: string; active: boolean; speaker?: CrewSpeaker }
   | { id: string; kind: 'assistant'; text: string; provisional?: boolean; author?: string; plain?: boolean; speaker?: CrewSpeaker }
   | {
@@ -33,6 +34,13 @@ export const nextId = () => `item-${salt}-${++seq}`
 export const appendUser = (items: ChatItem[], text: string, recipient?: CrewMode): ChatItem[] => [
   ...items,
   { id: nextId(), kind: 'user', text, recipient },
+]
+
+/// Guidance sent into a running turn. It reads as the user's words but does
+/// not open a new turn, so the activity row keeps following the live reply.
+export const appendSteer = (items: ChatItem[], text: string): ChatItem[] => [
+  ...items,
+  { id: nextId(), kind: 'user', text, steered: true },
 ]
 
 /// Folds one backend event into the transcript. Deltas extend the trailing

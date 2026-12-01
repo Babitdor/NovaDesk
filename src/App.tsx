@@ -19,7 +19,7 @@ import { nextTeamBatch } from './lib/teamSchedule'
 import { TeamPipeline } from './components/TeamPipeline'
 import { ViewSwitcher } from './components/ViewSwitcher'
 import { RunningAgents } from './components/RunningAgents'
-import { appendUser } from './lib/chat'
+import { appendSteer, appendUser } from './lib/chat'
 import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type CouncilSettings } from './lib/council'
 import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
 import { transcriptMarkdown } from './lib/transcript'
@@ -35,12 +35,12 @@ import { withViewTransition } from './lib/motion'
 import type { AgentEvent, FinishReason, InterruptReply, WorkspaceInfo } from './lib/events'
 import { VIEWS, type Pane, type View } from './lib/panes'
 import {
+  agentCapabilities, queueMessage, steerTurn,
   beginTeam, finishTeam, cancelTurn, errorText, openNovaTerminal, pickWorkspace, prewarmNova, reportCrash, respondApproval, setApprovalMode,
   setCrashPolicy, setQuickLauncher, setWidget, setWorkspace, startTurn, type TerminalShell,
 } from './lib/ipc'
 import { MAX_CHATS, createChat, forkChat, startChat, load, routeEvent, save, taskModel, titleFromPrompt, type Chat, type Column } from './lib/sessions'
 import { startToolBridge, type ToolHandler } from './lib/toolBridge'
-import { invoke } from '@tauri-apps/api/core'
 import type { BrowserTarget } from './components/BrowserPane'
 import { setDisabledSkills } from './lib/tools'
 import { taskTools } from './lib/tasks'
@@ -48,7 +48,7 @@ import { advance, dueAfterThread, dueSchedules, promptFor, withinLimit } from '.
 import { playbackSnapshot, subscribePlayback, turnSpeech, stopSpeaking } from './lib/speak'
 import {
   AGENTS, applyAppearance, clampInterfaceSize, loadPreferences, recommendedAgent, savePreferences,
-  type AgentId, type ModelSelection, type Preferences, type ScheduleRun,
+  type AgentId, type HarnessCapabilities, type ModelSelection, type Preferences, type ScheduleRun,
 } from './lib/settings'
 import { allNovaSlashCommands, desktopSlashCommands, novaSlashCommands } from './lib/slash'
 
@@ -1211,6 +1211,48 @@ export default function App() {
       if (dispose) dispose()
     }
   }, [])
+  /// Live steering is negotiated per session, so the composer re-reads what the
+  /// running harness accepts while a turn is live; a stale "no" only means the
+  /// message is queued instead of injected.
+  const [capabilities, setCapabilities] = useState<Record<string, HarnessCapabilities>>({})
+  useEffect(() => {
+    if (!running) return
+    const read = () => void agentCapabilities().then(setCapabilities).catch(() => {})
+    const first = setTimeout(read, 300)
+    const timer = setInterval(read, 3000)
+    return () => { clearTimeout(first); clearInterval(timer) }
+  }, [running])
+  const runningAgent = running ? chats.find((chat) => chat.id === running.chatId)?.agent : undefined
+  const canSteer = Boolean(running && !running.role && runningAgent && capabilities[runningAgent]?.steering)
+
+  /// Sends guidance into the running turn when its harness can take it, and
+  /// otherwise queues it to start as soon as the turn ends. Resolves whether the
+  /// text was accepted either way, so the composer only clears on success.
+  const steer = async (chatId: string, text: string, from = '') => {
+    const run = live.current
+    const chat = chats.find((entry) => entry.id === chatId)
+    if (!chat || !text.trim()) return false
+    if (run && run.chatId === chatId && canSteer) {
+      try {
+        await steerTurn(run.turnId, text)
+        setChats((previous) => previous.map((entry) => entry.id === chatId ? { ...entry, items: appendSteer(entry.items, text) } : entry))
+        return true
+      } catch (error) {
+        setNotice(errorText(error))
+        return false
+      }
+    }
+    try {
+      await queueMessage(chat.connectionId ?? chat.id, text)
+      setChats((previous) => routeEvent(previous, chatId, { type: 'notice', level: 'info',
+        message: `Queued${from}: “${text.slice(0, 120)}${text.length > 120 ? '…' : ''}” starts when this turn ends.` }))
+      return true
+    } catch (error) {
+      setNotice(errorText(error))
+      return false
+    }
+  }
+
   /// NovaConnect: paired devices read a small snapshot of the linked task.
   /// Streaming changes the chat on every delta, so publishing waits for a
   /// quiet half second instead of crossing IPC per token.
@@ -1251,14 +1293,18 @@ export default function App() {
       if (!runningHere) {
         void startIn(chat.id, text).then((started) => {
           if (!started) {
-            void invoke('queue_message', { taskId: chat.connectionId ?? chat.id, text })
+            void queueMessage(chat.connectionId ?? chat.id, text)
               .then(() => note('NovaConnect: a message' + from + ' is queued until the running task finishes.'))
               .catch((error) => setNotice(errorText(error)))
           }
         })
         return
       }
-      void invoke('queue_message', { taskId: chat.connectionId ?? chat.id, text })
+      if (live.current?.chatId === chat.id) {
+        void steer(chat.id, text, ' via NovaConnect' + from)
+        return
+      }
+      void queueMessage(chat.connectionId ?? chat.id, text)
         .then(() => note('NovaConnect: a message' + from + ' is queued for when this turn ends.'))
         .catch((error) => setNotice(errorText(error)))
     }
@@ -1459,6 +1505,8 @@ export default function App() {
             attachmentRequest={attachmentRequest} onBrowseFiles={() => selectView('Files')}
             approvalMode={preferences.approvalMode} onApprovalMode={(approvalMode) => update({ approvalMode })}
             compression={preferences.compression} onCompression={(compression) => update({ compression })}
+            steering={running?.chatId === active.id && !running.role ? (canSteer ? 'live' : 'queue') : 'none'}
+            onSteer={(text) => steer(active.id, text)}
             novaLinked={linkedTask === active.id} onNovaLink={(on) => linkTask(on ? active.id : null)}
             onOpenConnections={() => openSettings('Connections')}
             keepDrafts={preferences.keepDrafts} onSend={submit} onStop={stopTurn} />
