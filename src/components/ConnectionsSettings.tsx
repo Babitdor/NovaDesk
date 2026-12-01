@@ -2,7 +2,10 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 
 import { addMcpServer, errorText } from '../lib/ipc'
 import { AGENTS, type AgentId } from '../lib/settings'
-import { mcpServers, registerCommandCodeTools, toolsCatalog, type McpDiscovery } from '../lib/tools'
+import {
+  mcpServers, mobileLink, mobileStart, mobileStop, pairingQr, registerCommandCodeTools, relayPair, relayRevoke,
+  relayStart, relayStatus, relayStop, toolsCatalog, type McpDiscovery, type RelayStatus,
+} from '../lib/tools'
 import { ActionButton, Group } from './SettingsRows'
 import { NovaConnectSettings } from './NovaConnect'
 
@@ -118,6 +121,136 @@ export function ConnectionsSettings({ workspaceReady }: { workspaceReady: boolea
     {selected === 'hermes' && <Group title="Hermes configuration">
       <p className="settings-help">Manage servers in your Hermes profile with <code>hermes mcp</code>.</p>
     </Group>}
+    <PhoneSettings />
     <p className="settings-status" role="status">{status}</p>
   </>
+}
+
+/// A pairing link as a QR code for the NovaConnect app's scanner (or the phone's camera).
+function PairingCode({ link }: { link: string }) {
+  const [svg, setSvg] = useState('')
+  useEffect(() => { void pairingQr(link).then(setSvg).catch(() => setSvg('')) }, [link])
+  if (!svg) return null
+  return <img className="settings-qr" alt="Pairing QR code. Scan it with the NovaConnect app."
+    width={240} height={240} style={{ background: '#fff', padding: 8, imageRendering: 'pixelated' }}
+    src={'data:image/svg+xml;utf8,' + encodeURIComponent(svg)} />
+}
+
+/// NovaConnect from anywhere: through the user's relay, end to end encrypted,
+/// with paired phones listed (and revocable) here.
+function RelaySettings() {
+  const id = useId()
+  const [status, setStatus] = useState<RelayStatus | null>(null)
+  const [relay, setRelay] = useState('')
+  const [link, setLink] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+
+  useEffect(() => {
+    let live = true
+    const load = () => relayStatus().then((next) => {
+      if (!live) return
+      setStatus(next)
+      setRelay((current) => current || next.relay || '')
+    }).catch(() => {})
+    void load()
+    const timer = window.setInterval(load, 3000)
+    return () => { live = false; window.clearInterval(timer) }
+  }, [])
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true)
+    setNote('')
+    try { await action(); setStatus(await relayStatus()) } catch (err) { setNote(errorText(err)) } finally { setBusy(false) }
+  }
+
+  const running = !!status?.running
+  return <Group title="NovaConnect app: from anywhere">
+    <p className="settings-help">Use NovaConnect on any Wi-Fi or mobile data, with no VPN and no open ports here.
+      Messages are end-to-end encrypted; your relay only forwards them. Deploy the free Cloudflare relay
+      (NovaConnect <code>docs/relay.md</code>) and enter its address.</p>
+    <form className="settings-convert" aria-label="Connect to a NovaConnect relay" onSubmit={(event) => {
+      event.preventDefault()
+      void run(async () => { setLink(await relayStart(relay)); setNote('Connected. Scan the code with NovaConnect; you will be asked here before a phone is paired.') })
+    }}>
+      <label htmlFor={id + '-relay'}>Relay address
+        <input id={id + '-relay'} type="url" required pattern="https?://.+" placeholder="https://novaconnect-relay.you.workers.dev"
+          value={relay} onChange={(event) => setRelay(event.target.value)} maxLength={512} disabled={busy} />
+      </label>
+      <div className="settings-action">
+        <ActionButton icon={running ? 'refresh' : 'play'} type="submit" disabled={busy || !relay.trim()}>
+          {busy ? 'Connecting…' : running ? 'Reconnect' : 'Connect'}</ActionButton>
+        {running && <>
+          <ActionButton icon="plus" type="button" disabled={busy}
+            onClick={() => void run(async () => { setLink(await relayPair()); setNote('New single-use code. It expires in 5 minutes.') })}>
+            New pairing code</ActionButton>
+          <ActionButton icon="stop" type="button" disabled={busy}
+            onClick={() => void run(async () => { await relayStop(); setLink(null); setNote('Disconnected from the relay.') })}>
+            Disconnect</ActionButton>
+        </>}
+      </div>
+    </form>
+    {status && <p className="settings-help" role="status">
+      {status.connected ? 'Connected to ' + status.relay : running ? 'Reconnecting… ' + (status.error ?? '') : status.error ?? 'Not connected.'}
+    </p>}
+    {link && running && <div className="settings-row">
+      <span><strong>Scan with NovaConnect</strong>
+        <small>Works once and expires in 5 minutes. You will confirm the phone's code here.</small></span>
+      <PairingCode link={link} />
+    </div>}
+    {(status?.devices ?? []).map((device) => <div className="settings-row" key={device.id}>
+      <span><strong>{device.name}</strong>
+        <small>{device.platform || 'phone'} · {device.online ? 'online' : 'offline'} · {device.id.slice(0, 8)}</small></span>
+      <ActionButton icon="trash" type="button" disabled={busy}
+        onClick={() => void run(async () => { await relayRevoke(device.id); setNote(device.name + ' can no longer reach this computer.') })}>
+        Revoke</ActionButton>
+    </div>)}
+    <p className="settings-status" role="status">{note}</p>
+  </Group>
+}
+
+/// NovaConnect: drive tasks from a phone on the same network.
+function PhoneSettings() {
+  const [link, setLink] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+
+  useEffect(() => { void mobileLink().then(setLink).catch(() => {}) }, [])
+
+  async function run(action: () => Promise<string | null>, message: string) {
+    setBusy(true)
+    setNote('')
+    try {
+      setLink(await action())
+      setNote(message)
+    } catch (err) { setNote(errorText(err)) }
+    finally { setBusy(false) }
+  }
+
+  return <><RelaySettings /><Group title="NovaConnect app: this network only">
+    <p className="settings-help">Scan the code with NovaConnect on a phone on the same Wi-Fi to read and send to tasks.
+      Plain HTTP: anyone with the link can start turns here, so use it on networks you trust.</p>
+    {link && <div className="settings-row">
+      <span><strong>Pairing link</strong><small><code>{link}</code></small></span>
+      <PairingCode link={link} />
+      <ActionButton icon="copy" type="button" onClick={() => {
+        void navigator.clipboard.writeText(link).then(() => setNote('Copied. Send it to your phone.'), (err) => setNote(errorText(err)))
+      }}>Copy</ActionButton>
+    </div>}
+    <div className="settings-action">
+      {link
+        ? <>
+          <ActionButton icon="refresh" type="button" disabled={busy}
+            onClick={() => void run(() => mobileStart(true), 'New code issued. Previously paired phones are signed out.')}>
+            New code</ActionButton>
+          <ActionButton icon="close" type="button" disabled={busy}
+            onClick={() => void run(async () => { await mobileStop(); return null }, 'Phone access stopped.')}>
+            Stop</ActionButton>
+        </>
+        : <ActionButton icon="plus" type="button" disabled={busy}
+          onClick={() => void run(() => mobileStart(false), 'Listening on your local network.')}>
+          {busy ? 'Starting…' : 'Allow phone access'}</ActionButton>}
+    </div>
+    <p className="settings-status" role="status">{note}</p>
+  </Group></>
 }

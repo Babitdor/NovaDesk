@@ -77,6 +77,15 @@ base64 = "0.22"
 # machine and would put GPLv3 espeak-ng inside this executable; the release zip
 # keeps both concerns outside the build. Added for the speech work below.
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# NovaConnect relay (tools/relay.rs): end-to-end encryption with RustCrypto, the
+# outbound WebSocket to the relay, and the pairing QR code.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 
 # The browser pane's screenshot goes through WebView2's own DevTools protocol
 # (Page.captureScreenshot), which needs the controller Tauri already holds. Both

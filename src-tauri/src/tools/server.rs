@@ -342,7 +342,7 @@ fn listing() -> Vec<Value> {
 /// A result that carries `_image: { mimeType, data }` (capture_browser) goes
 /// out as MCP image content beside the rest of the result as text, so a model
 /// can see the picture instead of only being told where it was saved.
-fn tool_content(mut value: Value, is_error: bool) -> Value {
+pub(super) fn tool_content(mut value: Value, is_error: bool) -> Value {
     let image = value
         .as_object_mut()
         .and_then(|object| object.remove("_image"));
@@ -357,15 +357,19 @@ fn tool_content(mut value: Value, is_error: bool) -> Value {
     json!({ "content": content, "isError": is_error })
 }
 
-fn result_body(id: Value, result: Value) -> Value {
+pub(super) fn result_body(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
-fn error_body(id: Value, code: i64, message: &str) -> Value {
+pub(super) fn error_body(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-async fn write_response(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
+pub(super) async fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &Value,
+) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         202 => "Accepted",

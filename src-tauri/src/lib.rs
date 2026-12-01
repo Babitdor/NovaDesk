@@ -346,6 +346,15 @@ pub fn run() {
         commands::tools::set_disabled_skills,
         commands::tools::mcp_servers,
         commands::tools::register_commandcode_tools,
+        commands::tools::mobile_start,
+        commands::tools::mobile_stop,
+        commands::tools::mobile_link,
+        commands::tools::relay_start,
+        commands::tools::relay_stop,
+        commands::tools::relay_pair,
+        commands::tools::relay_status,
+        commands::tools::relay_revoke,
+        commands::tools::pairing_qr,
     ];
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

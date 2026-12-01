@@ -313,6 +313,7 @@ pub async fn start_turn(
     let owner = turn_id.clone();
     let responder = agent.clone();
     let approval_backend = backend.clone();
+    let approval_task = chat_id.clone();
     let launched = std::time::Instant::now();
     let first_text = std::sync::atomic::AtomicBool::new(true);
     let on_event = Channel::new(move |body| {
@@ -349,6 +350,7 @@ pub async fn start_turn(
                 responder.clone(),
                 destination.clone(),
             );
+            permissions.describe(&owner, interrupt_id, &approval_task, payload);
             destination.send(event.clone())?;
             permissions.auto_answer(&owner, interrupt_id);
             return Ok(());

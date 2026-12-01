@@ -42,6 +42,71 @@ pub fn set_tools_enabled(enabled: bool, state: State<'_, AppState>) {
     state.tools.set_enabled(enabled);
 }
 
+/// Serves NovaConnect to the local network and returns the pairing link.
+/// `new_code` revokes every phone paired before.
+#[tauri::command]
+pub async fn mobile_start(
+    new_code: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    tools::mobile::start(app, state.inner().clone(), new_code).await
+}
+
+#[tauri::command]
+pub fn mobile_stop() {
+    tools::mobile::stop();
+}
+
+#[tauri::command]
+pub fn mobile_link() -> Option<String> {
+    tools::mobile::link()
+}
+
+/// NovaConnect from anywhere: connects to the relay and returns a fresh,
+/// single-use pairing link. Nothing on this computer listens.
+#[tauri::command]
+pub async fn relay_start(
+    relay: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    tools::relay::start(app, state.inner().clone(), &relay).await
+}
+
+#[tauri::command]
+pub fn relay_stop() {
+    tools::relay::stop();
+}
+
+/// A new single-use pairing link for the running relay connection.
+#[tauri::command]
+pub fn relay_pair() -> Option<String> {
+    tools::relay::pairing_link()
+}
+
+#[tauri::command]
+pub fn relay_status(app: tauri::AppHandle) -> Result<tools::relay::Status, AppError> {
+    tools::relay::status(&app)
+}
+
+#[tauri::command]
+pub fn relay_revoke(device: String, app: tauri::AppHandle) -> Result<bool, AppError> {
+    tools::relay::revoke(&app, &device)
+}
+
+/// A pairing link as an SVG QR code, for the phone's camera.
+#[tauri::command]
+pub fn pairing_qr(text: String) -> Result<String, AppError> {
+    let code =
+        qrcode::QrCode::new(text.as_bytes()).map_err(|err| AppError::Tools(err.to_string()))?;
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(240, 240)
+        .quiet_zone(true)
+        .build())
+}
+
 /// The queued messages for a task. The same three operations the tools expose,
 /// offered to the page as commands so a future queue view needs no protocol
 /// round trip.

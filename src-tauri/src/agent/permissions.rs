@@ -59,6 +59,9 @@ struct Pending {
     kind: String,
     file_edit: bool,
     answering: bool,
+    /// The task and request, so NovaConnect can show and answer it from a phone.
+    task: String,
+    payload: serde_json::Value,
 }
 
 #[cfg(test)]
@@ -92,6 +95,50 @@ mod tests {
                 Ok(())
             })
         }
+    }
+
+    #[tokio::test]
+    async fn phones_see_only_their_tasks_open_tool_and_plan_requests() {
+        let permissions = Permissions::default();
+        let mock = Arc::new(Mock::default());
+        let (sink, _) = crate::events::testutil::collect_events();
+        let payload = serde_json::json!({ "toolCall": { "title": "rm -rf build" } });
+        for (turn, id, kind, task) in [
+            ("t1", "a", "tool", "task-1"),
+            ("t1", "b", "question", "task-1"),
+            ("t2", "c", "plan", "task-2"),
+        ] {
+            permissions.register(turn, id, kind, false, mock.clone(), sink.clone());
+            permissions.describe(turn, id, task, &payload);
+        }
+        permissions.register(
+            "t1",
+            "undescribed",
+            "tool",
+            false,
+            mock.clone(),
+            sink.clone(),
+        );
+        let open = permissions.pending_for("task-1");
+        assert_eq!(
+            open.len(),
+            1,
+            "questions and undescribed requests stay on the computer"
+        );
+        assert_eq!(
+            (open[0].0.as_str(), open[0].1.as_str(), open[0].2.as_str()),
+            ("t1", "a", "tool")
+        );
+        assert_eq!(open[0].3, payload);
+        assert!(permissions.pending_for("").is_empty());
+        permissions
+            .respond("t1", "a", InterruptReply::Tool { approve: true })
+            .await
+            .unwrap();
+        assert!(
+            permissions.pending_for("task-1").is_empty(),
+            "answered once"
+        );
     }
 
     #[tokio::test]
@@ -233,7 +280,41 @@ impl Permissions {
                 kind: kind.into(),
                 file_edit,
                 answering: false,
+                task: String::new(),
+                payload: serde_json::Value::Null,
             });
+    }
+
+    /// Names the task a pending request belongs to and what it asks, for phones.
+    pub fn describe(&self, turn: &str, id: &str, task: &str, payload: &serde_json::Value) {
+        if let Some(pending) = self
+            .pending
+            .lock()
+            .expect("permissions mutex")
+            .get_mut(&(turn.to_owned(), id.to_owned()))
+        {
+            pending.task = task.to_owned();
+            pending.payload = payload.clone();
+        }
+    }
+
+    /// A task's undecided tool and plan requests: (turn, id, kind, payload).
+    pub fn pending_for(&self, task: &str) -> Vec<(String, String, String, serde_json::Value)> {
+        let mut list: Vec<_> = self
+            .pending
+            .lock()
+            .expect("permissions mutex")
+            .iter()
+            .filter(|(_, p)| {
+                !task.is_empty()
+                    && p.task == task
+                    && !p.answering
+                    && matches!(p.kind.as_str(), "tool" | "plan")
+            })
+            .map(|((turn, id), p)| (turn.clone(), id.clone(), p.kind.clone(), p.payload.clone()))
+            .collect();
+        list.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        list
     }
 
     pub fn mode(&self) -> ApprovalMode {

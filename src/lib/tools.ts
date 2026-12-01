@@ -65,6 +65,19 @@ export type McpDiscovery = {
 
 export const mcpServers = () => invoke<McpDiscovery>('mcp_servers')
 export const registerCommandCodeTools = () => invoke<void>('register_commandcode_tools')
+/// NovaConnect: serves the phone app on the local network; resolves to the pairing link.
+export const mobileStart = (newCode = false) => invoke<string>('mobile_start', { newCode })
+export const mobileStop = () => invoke<void>('mobile_stop')
+export const mobileLink = () => invoke<string | null>('mobile_link')
+/// NovaConnect from anywhere, through a NovaConnect relay. Nothing on this computer listens.
+export type RelayDevice = { id: string; name: string; platform: string; online: boolean }
+export type RelayStatus = { relay: string | null; running: boolean; connected: boolean; error: string | null; devices: RelayDevice[] }
+export const relayStart = (relay: string) => invoke<string>('relay_start', { relay })
+export const relayStop = () => invoke<void>('relay_stop')
+export const relayPair = () => invoke<string | null>('relay_pair')
+export const relayStatus = () => invoke<RelayStatus>('relay_status')
+export const relayRevoke = (device: string) => invoke<boolean>('relay_revoke', { device })
+export const pairingQr = (text: string) => invoke<string>('pairing_qr', { text })
 
 /// Answers the one-shot Rust is waiting on. The shape is the contract:
 /// { ok: true, value } or { ok: false, error }.
