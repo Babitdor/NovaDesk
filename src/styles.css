@@ -4515,7 +4515,8 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .novaconnect-trigger { anchor-name: --novaconnect-trigger; }
 .composer .novaconnect-trigger[data-on='true'] { color: var(--accent); background: var(--accent-wash); border-color: var(--accent-line); }
 .novaconnect-trigger[data-online='true'] { box-shadow: inset 0 -2px 0 var(--accent); }
-.novaconnect-menu { --composer-menu-anchor: --novaconnect-trigger; display: grid; gap: 8px; }
+.novaconnect-menu { --composer-menu-anchor: --novaconnect-trigger; }
+.novaconnect-menu:popover-open { display: grid; gap: 8px; }
 .novaconnect-state { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; }
 .novaconnect-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--muted); opacity: .55; }
 .novaconnect-dot[data-online='true'] { background: #3fb950; opacity: 1; }
@@ -4534,3 +4535,15 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .composer-meta > .steer[data-mode='queue'] { border-color: var(--line); color: var(--ink); }
 .composer-meta > .steer + .stop { margin-left: 0; }
 .msg-user[data-steered='true'] { border-style: dashed; }
+
+/* Run in background: the button beside Send, and the Agents card's list. */
+.composer-meta > .send-background { margin-left: auto; padding: 6px 8px; }
+.composer-meta > .send-background + .send { margin-left: 0; }
+.agents-section { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 4px; padding: 0 4px; font: 500 10.5px/1.3 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.agents-section button { font-size: 11px; text-transform: none; letter-spacing: 0; }
+.agents-card li.agents-background { display: flex; align-items: center; gap: 4px; }
+.agents-card li.agents-background > button:first-child { flex: 1; min-width: 0; }
+.agents-stop { flex: none; font-size: 12px; }
+.agent-done { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+.agent-done[data-status='completed'] { background: #3fb950; }
+.agent-done[data-status='failed'] { background: var(--proof, #e5484d); }

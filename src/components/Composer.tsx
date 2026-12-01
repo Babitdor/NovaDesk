@@ -63,6 +63,10 @@ type Props = {
   /// turn ends (the harness cannot take input mid-turn), 'none' sends nothing.
   steering: 'live' | 'queue' | 'none'
   onSteer: (text: string) => Promise<boolean>
+  /// Starts the prompt as a background task: it keeps running while the user
+  /// works in another task. Alt+Enter, or the button beside Send.
+  onSendBackground: (prompt: string) => boolean
+  backgroundDisabled: boolean
   /// NovaConnect: whether paired devices follow this task.
   novaLinked: boolean
   onNovaLink: (on: boolean) => void
@@ -74,7 +78,7 @@ type Props = {
 export function Composer({
   chatId, commands, busy, disabled, agent, model, effort, recentModels, configuredModels, onSelectModel, crewModels,
   hasHistory, work, waiting, obscured, crew, onCrew, onConfigureCrew, council, councilSettings, onCouncil, onCouncilSettings, usage, workspace, workspaceRoot, attachmentRequest, onBrowseFiles, voice,
-  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, compression, onCompression, steering, onSteer, novaLinked, onNovaLink, onOpenConnections, onSend, onStop,
+  onOpenVoice, keepDrafts, approvalMode, onApprovalMode, compression, onCompression, steering, onSteer, onSendBackground, backgroundDisabled, novaLinked, onNovaLink, onOpenConnections, onSend, onStop,
 }: Props) {
   const composer = useRef<HTMLDivElement>(null)
   const modelButton = useRef<HTMLButtonElement>(null)
@@ -340,7 +344,7 @@ export function Composer({
     } finally { setSteeringBusy(false) }
   }
 
-  const submit = () => {
+  const submit = (background = false) => {
     const text = draft.trim()
     const address = addressedCrew(text)
     if (address && !address.task) {
@@ -367,6 +371,16 @@ export function Composer({
       setDraft('/')
       openMenu()
       input.current?.focus()
+      return
+    }
+    if (background) {
+      const paths = (attachedRef.current[chatId] ?? []).map((entry) => entry.path)
+      if ((!text && !paths.length) || text.startsWith('/') || busy || backgroundDisabled) return
+      if (onSendBackground(attachmentPrompt(text, paths))) {
+        setDraft('')
+        if (paths.length) writeAttached({ ...attachedRef.current, [chatId]: [] })
+        closeMenu()
+      }
       return
     }
     if (busy && text && !text.startsWith('/') && steering !== 'none') {
@@ -453,6 +467,9 @@ export function Composer({
           } else if (highlighted >= 0 && (event.key === 'Tab' || event.key === 'Enter') && !event.shiftKey) {
             event.preventDefault()
             select(options[highlighted])
+          } else if (event.key === 'Enter' && event.altKey && !event.shiftKey) {
+            event.preventDefault()
+            submit(true)
           } else if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault()
             submit()
@@ -528,7 +545,17 @@ export function Composer({
           )}
           <button type="button" className="stop" onClick={onStop}>Stop</button>
         </>) : (
-          <button type="button" className="send" onClick={submit} disabled={disabled && !draft.trimStart().startsWith('/')}>Send</button>
+          <>
+            <button type="button" className="ghost send-background" onClick={() => submit(true)}
+              disabled={backgroundDisabled || !draft.trim() || draft.trimStart().startsWith('/')}
+              title="Run in background (Alt+Enter): keeps running while you work in another task. Background tasks share this folder, so avoid overlapping edits."
+              aria-label="Run in background">
+              <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="5" y="2" width="9" height="8" rx="1.5" /><path d="M2 6v6.5A1.5 1.5 0 0 0 3.5 14H10" />
+              </svg>
+            </button>
+            <button type="button" className="send" onClick={() => submit()} disabled={disabled && !draft.trimStart().startsWith('/')}>Send</button>
+          </>
         )}
       </div>
     </div>

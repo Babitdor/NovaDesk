@@ -75,7 +75,14 @@ mockIPC(async (cmd, args = {}) => {
     case 'cancel_turn': fake.cancelled.add(args.turnId); return true
     case 'respond_approval': resolvers.get(args.turnId + ':' + args.interruptId)?.(args.reply.approve !== false); return null
     case 'agent_status': return []
-    case 'agent_capabilities': return {}
+    case 'agent_capabilities': return fake.capabilities ?? {}
+    case 'steer_turn': (fake.steered ??= []).push(args.text); return null
+    case 'queue_message': (fake.queued ??= []).push(args.text); return { queued: true }
+    case 'harness_usage': return fake.usage ?? { days: args.days, generatedAt: 0, harnesses: [] }
+    case 'novaconnect_status': case 'novaconnect_set_enabled': case 'novaconnect_pair':
+    case 'novaconnect_cancel_pairing': case 'novaconnect_forget':
+      return fake.novaconnect ?? { enabled: false, listening: false, port: null, addresses: [], pairingCode: null,
+        pairingExpiresAt: null, devices: [], linkedTask: null, error: null }
     case 'crash_reports': return []
     case 'list_dir': return []
     default: return null

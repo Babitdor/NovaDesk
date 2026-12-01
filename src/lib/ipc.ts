@@ -60,7 +60,7 @@ function channelFor(onEvent: (event: AgentEvent) => void) {
 }
 
 export const startTurn = (
-  request: { turnId: string; chatId: string; prompt: string; backend: string; model?: string; effort?: string; session?: string; check?: string[]; trustWorkspace: boolean; readOnly?: boolean; teamId?: string; personality?: { role: CrewRole; systemPrompt: string } },
+  request: { turnId: string; chatId: string; prompt: string; backend: string; model?: string; effort?: string; session?: string; check?: string[]; trustWorkspace: boolean; readOnly?: boolean; teamId?: string; background?: boolean; personality?: { role: CrewRole; systemPrompt: string } },
   onEvent: (event: AgentEvent) => void,
 ) => invoke<void>('start_turn', { ...request, onEvent: channelFor(onEvent) })
 

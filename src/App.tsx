@@ -18,7 +18,7 @@ import { teamTools, type CrewControl } from './lib/teamTools'
 import { nextTeamBatch } from './lib/teamSchedule'
 import { TeamPipeline } from './components/TeamPipeline'
 import { ViewSwitcher } from './components/ViewSwitcher'
-import { RunningAgents } from './components/RunningAgents'
+import { RunningAgents, type BackgroundRun } from './components/RunningAgents'
 import { appendSteer, appendUser } from './lib/chat'
 import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type CouncilSettings } from './lib/council'
 import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
@@ -60,14 +60,18 @@ type Running = { turnId: string; chatId: string; role?: CrewRole; iteration?: nu
 /// The task rows the widget and the quick launcher both report: the one turn
 /// that is running, or none. It is a function rather than a hook because two
 /// different effects need the same three fields.
-function activeRuns(running: Running | null, chats: Chat[]) {
-  if (!running) return []
-  const chat = chats.find((entry) => entry.id === running.chatId)
-  return [{
-    chatId: running.chatId,
-    title: chat?.title ?? 'Task',
-    work: running.role ? CREW[running.role].name : 'Working',
-  }]
+function activeRuns(running: Running | null, chats: Chat[], background: BackgroundRun[] = []) {
+  const title = (chatId: string) => chats.find((entry) => entry.id === chatId)?.title ?? 'Task'
+  return [
+    ...(running ? [{
+      chatId: running.chatId,
+      title: title(running.chatId),
+      work: running.role ? CREW[running.role].name : 'Working',
+    }] : []),
+    ...background.filter((run) => run.status === 'running').map((run) => ({
+      chatId: run.chatId, title: title(run.chatId), work: 'Background · ' + (AGENTS[run.agent]?.name ?? run.agent),
+    })),
+  ]
 }
 type InterruptRequest = Extract<AgentEvent, { type: 'approvalRequired' }> & { turnId: string; chatId: string; speaker?: CrewSpeaker }
 /// A start requested by an agent rather than by the user. `needsApproval` is the
@@ -97,6 +101,11 @@ export default function App() {
   /// True while a @team pipeline (not a plain turn) is driving the live turn.
   const [crewActive, setCrewActive] = useState(false)
   const live = useRef<Running | null>(null)
+  /// "Run in background" turns, by turn id → task id. They never hold the
+  /// foreground slot (`live`), so the user can keep working elsewhere.
+  const backgroundLive = useRef(new Map<string, string>())
+  const [backgroundRuns, setBackgroundRuns] = useState<BackgroundRun[]>([])
+  const backgroundTurnFor = (chatId: string) => [...backgroundLive.current].find(([, id]) => id === chatId)?.[0]
   const crewRun = useRef<CrewControl | null>(null)
   /// The pipeline's open plan gate, if any: the paused run resolves its loop
   /// through this when the user approves, edits or skips the plan.
@@ -117,6 +126,7 @@ export default function App() {
   /// What the once-registered window listeners read: the current task list and
   /// the launcher's facts, refreshed after every render.
   const chatsRef = useRef<Chat[]>([])
+  const activeIdRef = useRef('')
   const launcherState = useRef<() => { workspace: string; model: string; runs: ReturnType<typeof activeRuns> }>(
     () => ({ workspace: '', model: '', runs: [] }))
   const [notice, setNotice] = useState<string | null>(() => preferences.approvalMigrationNotice
@@ -147,6 +157,8 @@ export default function App() {
   const panelWidth = clamp(preferredPanelWidth, panelMin, panelMax(sidebarOpen ? railWidth : railCollapsed, viewport.width))
   const dockHeight = preferredDockHeight === null ? null : clamp(preferredDockHeight, dockMin, dockMax(viewport.height))
   const [interrupts, setInterrupts] = useState<InterruptRequest[]>([])
+  /// Foreground resets must not drop the approvals a background turn is waiting on.
+  const clearForegroundInterrupts = () => setInterrupts((queue) => queue.filter((request) => backgroundLive.current.has(request.turnId)))
   const [linkedTask, setLinkedTask] = useState<string | null>(() => {
     try { return localStorage.getItem(NOVACONNECT_KEY) } catch { return null }
   })
@@ -320,10 +332,10 @@ export default function App() {
   useEffect(() => {
     if (!preferences.widgetEnabled) return
     void emitTo('widget', 'nova:widget-state', {
-      runs: activeRuns(running, chats),
+      runs: activeRuns(running, chats, backgroundRuns),
       paused: preferences.pauseSchedules,
     }).catch(() => {})
-  }, [preferences.widgetEnabled, preferences.pauseSchedules, running, chats])
+  }, [preferences.widgetEnabled, preferences.pauseSchedules, running, chats, backgroundRuns])
 
   /// Answers the launcher with what to draw: the folder, the model and the task
   /// that is running. Registered with its facts as dependencies, so a palette
@@ -331,10 +343,11 @@ export default function App() {
   /// mount.
   useLayoutEffect(() => {
     chatsRef.current = chats
+    activeIdRef.current = active.id
     launcherState.current = () => ({
       workspace: workspace?.name ?? '',
       model: taskModel(active, preferences.models[agent]) ?? '',
-      runs: activeRuns(running, chats),
+      runs: activeRuns(running, chats, backgroundRuns),
     })
   })
   useEffect(() => {
@@ -494,6 +507,7 @@ export default function App() {
 
   const send = useCallback((prompt: string, chat: Chat, mode?: 'scheduled' | 'approveWorkspace') => {
     if (appliedApproval !== preferences.approvalMode || live.current || crewRun.current || folderBusy || !workspace || (chat.workspace && chat.workspace !== workspace.root)) return false
+    if ([...backgroundLive.current.values()].includes(chat.id)) return false
     const fresh = mode === 'scheduled'
     const approvingWorkspace = mode === 'approveWorkspace'
     const backend = chat.agent ?? recommendedAgent(preferences, workspace.root)
@@ -504,7 +518,7 @@ export default function App() {
     // A new turn ends whatever the last one was still saying.
     stopSpeaking()
     setRunning(live.current)
-    setInterrupts([])
+    clearForegroundInterrupts()
     setNotice(null)
     const styled = compressedPrompt(prompt, preferences.compression, chat.compressionSent, !chat.session)
     const started: Chat = {
@@ -524,7 +538,7 @@ export default function App() {
       live.current = null
       lastFinish.current = Date.now()
       setRunning(null)
-      setInterrupts([])
+      clearForegroundInterrupts()
       replying.current = false
       setReplyPending(false)
     }
@@ -559,6 +573,54 @@ export default function App() {
       if (event.type !== 'notice') setChats((previous) => routeEvent(previous, chatId, event))
     }).catch((err) => {
       finish()
+      setChats((previous) => routeEvent(previous, chatId, { type: 'turnError', message: errorText(err) }))
+    })
+    return true
+  }, [appliedApproval, folderBusy, preferences, workspace])
+
+  /// Starts a turn that runs beside whatever the user does next. It shares the
+  /// event plumbing with `send` (the transcript, approvals, wakeups) but never
+  /// takes the foreground slot, plays speech or clears the global banner.
+  const sendBackground = useCallback((prompt: string, chat: Chat) => {
+    if (appliedApproval !== preferences.approvalMode || preferences.approvalMode === 'plan' || folderBusy || !workspace
+      || (chat.workspace && chat.workspace !== workspace.root) || chat.crew || chat.state === 'running'
+      || live.current?.chatId === chat.id || [...backgroundLive.current.values()].includes(chat.id)) return false
+    const backend = chat.agent ?? recommendedAgent(preferences, workspace.root)
+    const model = taskModel(chat, preferences.models[backend])
+    const chatId = chat.id
+    const turnId = crypto.randomUUID()
+    backgroundLive.current.set(turnId, chatId)
+    setBackgroundRuns((runs) => [{ turnId, chatId, agent: backend, startedAt: Date.now(), status: 'running' as const },
+      ...runs.filter((run) => run.chatId !== chatId)].slice(0, 20))
+    const styled = compressedPrompt(prompt, preferences.compression, chat.compressionSent, !chat.session)
+    setChats((previous) => previous.map((item) => item.id === chatId ? {
+      ...item, compressionSent: styled.sent,
+      title: item.title === 'New task' ? titleFromPrompt(prompt) : item.title,
+      agent: backend, workspace: workspace.root, model: model ?? null,
+      items: appendUser(item.items, prompt), state: 'running' as const,
+    } : item))
+    const settle = (status: BackgroundRun['status']) => {
+      if (!backgroundLive.current.delete(turnId)) return
+      setInterrupts((queue) => queue.filter((request) => request.turnId !== turnId))
+      setBackgroundRuns((runs) => runs.map((run) => run.turnId === turnId ? { ...run, status, finishedAt: Date.now() } : run))
+      if (activeIdRef.current !== chatId) {
+        const title = chatsRef.current.find((entry) => entry.id === chatId)?.title ?? 'A background task'
+        setNotice(`Background task “${title}” ${status === 'completed' ? 'finished' : status === 'cancelled' ? 'was stopped' : 'failed'}.`)
+      }
+    }
+    void startTurn({ turnId, chatId: chat.connectionId ?? chatId, prompt: styled.prompt, backend, model,
+      effort: chat.effort, session: chat.session, background: true,
+      check: preferences.checks[workspace.root],
+      trustWorkspace: preferences.trustedWorkspaces.includes(workspace.root),
+    }, (event) => {
+      if (event.type === 'turnFinished') settle(event.reason)
+      else if (event.type === 'approvalRequired') setInterrupts((queue) => [...queue, { ...event, turnId, chatId }])
+      else if (event.type === 'approvalResolved') {
+        setInterrupts((queue) => queue.filter((request) => request.turnId !== turnId || request.interruptId !== event.interruptId))
+      } else if (event.type === 'wakeupRequested' || event.type === 'threadMessage') bridgeRef.current(event)
+      setChats((previous) => routeEvent(previous, chatId, event))
+    }).catch((err) => {
+      settle('failed')
       setChats((previous) => routeEvent(previous, chatId, { type: 'turnError', message: errorText(err) }))
     })
     return true
@@ -646,8 +708,7 @@ export default function App() {
     }
   })
 
-  const answer = async (reply: InterruptReply) => {
-    const request = interrupts[0]
+  const answer = async (reply: InterruptReply, request = interrupts[0]) => {
     const turn = request && { turnId: request.turnId }
     if (!request || !turn || replying.current) return
     replying.current = true
@@ -965,7 +1026,7 @@ export default function App() {
       setCrewActive(false)
       live.current = null
       setRunning(null)
-      setInterrupts([])
+      clearForegroundInterrupts()
       setReplyPending(false)
       replying.current = false
       setChats((previous) => previous.map((chat) => chat.id === chatId ? {
@@ -1040,7 +1101,7 @@ export default function App() {
       setCrewActive(false)
       live.current = null
       setRunning(null)
-      setInterrupts([])
+      clearForegroundInterrupts()
       setReplyPending(false)
       replying.current = false
       setChats((previous) => previous.map((chat) => chat.id === chatId ? {
@@ -1155,7 +1216,7 @@ export default function App() {
       archive: (id) => {
         // Same rule as the rail's ×: deleting under a live turn would leave the
         // stream with nowhere to land.
-        if (live.current?.chatId === id || crewRun.current?.chatId === id) return 'Stop the running turn before deleting this task.'
+        if (live.current?.chatId === id || crewRun.current?.chatId === id || backgroundTurnFor(id)) return 'Stop the running turn before deleting this task.'
         const index = chats.findIndex((chat) => chat.id === id)
         const remaining = chats.filter((chat) => chat.id !== id)
         if (!remaining.length) remaining.push(createChat())
@@ -1215,24 +1276,33 @@ export default function App() {
   /// running harness accepts while a turn is live; a stale "no" only means the
   /// message is queued instead of injected.
   const [capabilities, setCapabilities] = useState<Record<string, HarnessCapabilities>>({})
+  const anyBackground = backgroundRuns.some((run) => run.status === 'running')
   useEffect(() => {
-    if (!running) return
+    if (!running && !anyBackground) return
     const read = () => void agentCapabilities().then(setCapabilities).catch(() => {})
     const first = setTimeout(read, 300)
     const timer = setInterval(read, 3000)
     return () => { clearTimeout(first); clearInterval(timer) }
-  }, [running])
-  const runningAgent = running ? chats.find((chat) => chat.id === running.chatId)?.agent : undefined
-  const canSteer = Boolean(running && !running.role && runningAgent && capabilities[runningAgent]?.steering)
+  }, [running, anyBackground])
+  /// Whether the turn running in a task can take guidance now. Team stages
+  /// (a role on the foreground run) are never steered from the composer.
+  const canSteerChat = (chatId: string) => {
+    const background = backgroundRuns.find((run) => run.chatId === chatId && run.status === 'running')
+    if (background) return Boolean(capabilities[background.agent]?.steering)
+    if (!running || running.chatId !== chatId || running.role) return false
+    const agent = chats.find((chat) => chat.id === chatId)?.agent
+    return Boolean(agent && capabilities[agent]?.steering)
+  }
 
   /// Sends guidance into the running turn when its harness can take it, and
   /// otherwise queues it to start as soon as the turn ends. Resolves whether the
   /// text was accepted either way, so the composer only clears on success.
   const steer = async (chatId: string, text: string, from = '') => {
-    const run = live.current
+    const backgroundTurn = backgroundTurnFor(chatId)
+    const run = backgroundTurn ? { turnId: backgroundTurn, chatId } : live.current
     const chat = chats.find((entry) => entry.id === chatId)
     if (!chat || !text.trim()) return false
-    if (run && run.chatId === chatId && canSteer) {
+    if (run && run.chatId === chatId && canSteerChat(chatId)) {
       try {
         await steerTurn(run.turnId, text)
         setChats((previous) => previous.map((entry) => entry.id === chatId ? { ...entry, items: appendSteer(entry.items, text) } : entry))
@@ -1281,7 +1351,11 @@ export default function App() {
       const from = payload.deviceName ? ` from ${payload.deviceName}` : ''
       const note = (message: string) => setChats((previous) => routeEvent(previous, chat.id, { type: 'notice', level: 'info', message }))
       if (kind === 'stop') {
-        if (live.current?.chatId === chat.id || crewRun.current?.chatId === chat.id) {
+        const background = backgroundTurnFor(chat.id)
+        if (background) {
+          note('NovaConnect: stop requested' + from + '.')
+          void cancelTurn(background).catch(() => {})
+        } else if (live.current?.chatId === chat.id || crewRun.current?.chatId === chat.id) {
           note('NovaConnect: stop requested' + from + '.')
           stopTurn()
         }
@@ -1289,7 +1363,7 @@ export default function App() {
       }
       const text = (payload.text ?? '').trim()
       if (!text) return
-      const runningHere = live.current?.chatId === chat.id || crewRun.current?.chatId === chat.id
+      const runningHere = live.current?.chatId === chat.id || crewRun.current?.chatId === chat.id || Boolean(backgroundTurnFor(chat.id))
       if (!runningHere) {
         void startIn(chat.id, text).then((started) => {
           if (!started) {
@@ -1300,7 +1374,7 @@ export default function App() {
         })
         return
       }
-      if (live.current?.chatId === chat.id) {
+      if (live.current?.chatId === chat.id || backgroundTurnFor(chat.id)) {
         void steer(chat.id, text, ' via NovaConnect' + from)
         return
       }
@@ -1322,13 +1396,14 @@ export default function App() {
   /// Read only to keep the transport dock from repeating the buttons the reply
   /// row is already showing; the row itself owns pause and stop.
   const playback = useSyncExternalStore(subscribePlayback, playbackSnapshot)
-  const busy = running?.chatId === active.id || (crewActive && active.state === 'running')
-  const interrupt = busy ? interrupts[0] : undefined
+  const activeBackground = backgroundRuns.find((run) => run.chatId === active.id && run.status === 'running')
+  const busy = running?.chatId === active.id || (crewActive && active.state === 'running') || Boolean(activeBackground)
+  const interrupt = busy ? interrupts.find((request) => request.chatId === active.id) ?? (activeBackground ? undefined : interrupts[0]) : undefined
   const work = interrupt ? 'Waiting for approval'
     : lastItem?.kind === 'tool' && lastItem.ok === undefined ? `Running ${lastItem.label}`
       : lastItem?.kind === 'assistant' ? 'Writing response' : 'Working'
   const selectModel = ({ agent: nextAgent, model, effort }: ModelSelection, role?: CrewRole) => {
-    if (live.current?.chatId === active.id || crewRun.current?.chatId === active.id) return
+    if (live.current?.chatId === active.id || crewRun.current?.chatId === active.id || backgroundTurnFor(active.id)) return
     if (role) {
       setPreferences(previous => ({ ...previous,
         crew: {...previous.crew, [role]: {...previous.crew[role], agent:nextAgent, model:model ?? undefined, effort}},
@@ -1385,7 +1460,7 @@ export default function App() {
           onDelete={(id) => {
             // Deleting under a live turn would leave the stream with nowhere to
             // land, so say why instead of closing the menu on a no-op.
-            if (live.current?.chatId === id || crewRun.current?.chatId === id) {
+            if (live.current?.chatId === id || crewRun.current?.chatId === id || backgroundTurnFor(id)) {
               setNotice('Stop the running turn before deleting this task.')
               return
             }
@@ -1403,7 +1478,12 @@ export default function App() {
         <div className="viewbar">
           <ViewSwitcher view={view} dock={dock} onSelect={selectView}
             onToggleDock={() => setDock((current) => current === 'closed' ? 'open' : 'closed')} />
-          <RunningAgents runs={activeRuns(running, chats)}
+          <RunningAgents runs={activeRuns(running, chats, backgroundRuns)}
+            background={backgroundRuns.map((run) => ({ ...run,
+              title: chats.find((chat) => chat.id === run.chatId)?.title ?? 'Deleted task',
+              waiting: run.status === 'running' && interrupts.some((request) => request.turnId === run.turnId) }))}
+            onStop={(turnId) => void cancelTurn(turnId).catch((error) => setNotice(errorText(error)))}
+            onClear={() => setBackgroundRuns((runs) => runs.filter((run) => run.status === 'running'))}
             onSelect={(id) => { setActiveId(id); selectView('Chat') }} />
         </div>
 
@@ -1419,7 +1499,7 @@ export default function App() {
             onFork={forkFrom} />
           {interrupt?.speaker && <small className="approval-owner">{CREW[interrupt.speaker.role].name} · {interrupt.speaker.harness ?? preferences.crew[interrupt.speaker.role]?.agent ?? 'nova'} · {interrupt.turnId.slice(0,8)}</small>}
           {interrupt && <Interrupt key={interrupt.turnId + interrupt.interruptId} request={interrupt} pending={replyPending}
-            onReply={(reply) => void answer(reply)} />}
+            onReply={(reply) => void answer(reply, interrupt)} />}
           {bridge && <div className="approval bridge-approval">
             <div className="approval-detail" role="status">
               <strong>Start another task?</strong>
@@ -1505,11 +1585,21 @@ export default function App() {
             attachmentRequest={attachmentRequest} onBrowseFiles={() => selectView('Files')}
             approvalMode={preferences.approvalMode} onApprovalMode={(approvalMode) => update({ approvalMode })}
             compression={preferences.compression} onCompression={(compression) => update({ compression })}
-            steering={running?.chatId === active.id && !running.role ? (canSteer ? 'live' : 'queue') : 'none'}
+            steering={(running?.chatId === active.id && !running.role) || activeBackground ? (canSteerChat(active.id) ? 'live' : 'queue') : 'none'}
+            onSendBackground={(prompt) => {
+              const started = sendBackground(prompt, active)
+              if (!started) setNotice('This task cannot run in the background now: it is running, uses a team, or Plan mode is on.')
+              return started
+            }}
+            backgroundDisabled={appliedApproval !== preferences.approvalMode || preferences.approvalMode === 'plan' || !workspace || folderBusy || wrongFolder || Boolean(active.crew)}
             onSteer={(text) => steer(active.id, text)}
             novaLinked={linkedTask === active.id} onNovaLink={(on) => linkTask(on ? active.id : null)}
             onOpenConnections={() => openSettings('Connections')}
-            keepDrafts={preferences.keepDrafts} onSend={submit} onStop={stopTurn} />
+            keepDrafts={preferences.keepDrafts} onSend={submit} onStop={() => {
+              const background = backgroundTurnFor(active.id)
+              if (background) void cancelTurn(background).catch((error) => setNotice(errorText(error)))
+              else stopTurn()
+            }} />
           <TerminalDock key={workspace?.root} dock={dock} height={dockHeight} onDock={setDock} onHeight={setDockHeight}
             workspaceReady={!!workspace} obscured={settings} spawn={shellToSpawn} />
         </main>

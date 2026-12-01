@@ -45,6 +45,9 @@ pub struct LiveTurn {
     pub read_only: bool,
     pub role: Option<String>,
     pub sink: agent::EventSink,
+    /// Started with "Run in background": it does not hold the single
+    /// foreground slot, so the user can keep working in another task.
+    pub background: bool,
 }
 
 type LiveTurns = Arc<Mutex<HashMap<String, LiveTurn>>>;
@@ -198,7 +201,7 @@ impl AppState {
             .expect("turns mutex poisoned")
             .iter()
             .map(|(id, turn)| {
-                serde_json::json!({ "turnId": id, "taskId": turn.chat_id, "harness": turn.harness })
+                serde_json::json!({ "turnId": id, "taskId": turn.chat_id, "harness": turn.harness, "background": turn.background })
             })
             .collect()
     }

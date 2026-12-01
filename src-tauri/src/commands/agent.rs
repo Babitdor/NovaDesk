@@ -130,6 +130,7 @@ pub async fn start_turn(
     trust_workspace: bool,
     read_only: Option<bool>,
     team_id: Option<String>,
+    background: Option<bool>,
     on_event: Channel<AgentEvent>,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -190,22 +191,59 @@ pub async fn start_turn(
                 "Team workspace changed; start a new run".into(),
             ));
         }
+        let background = background.unwrap_or(false) && team_id.is_none() && personality.is_none();
+        // Background turns sit outside the single foreground slot: they are
+        // checked against each other and against the same task instead.
         let active: Vec<_> = turns
             .values()
+            .filter(|turn| !turn.background)
             .map(|turn| (turn.read_only, turn.team_id.as_deref()))
             .collect();
+        if turns
+            .values()
+            .any(|turn| turn.chat_id == chat_id && (background || turn.background))
+        {
+            return Err(AppError::Agent(
+                "This task already has a running turn".into(),
+            ));
+        }
+        if !background
+            && backend == DEFAULT_BACKEND
+            && turns
+                .values()
+                .any(|turn| turn.background && turn.harness == DEFAULT_BACKEND)
+        {
+            return Err(AppError::Agent(
+                "A background Nova task is running; Nova runs one turn at a time".into(),
+            ));
+        }
+        if background
+            && !crate::agent::teams::can_run_in_background(
+                &turns
+                    .values()
+                    .map(|turn| (turn.harness.as_str(), turn.background))
+                    .collect::<Vec<_>>(),
+                &backend,
+            )
+        {
+            return Err(AppError::Agent(format!(
+                "At most {} background tasks run at once, and Nova runs one turn at a time",
+                crate::agent::teams::MAX_BACKGROUND
+            )));
+        }
         if state.permissions.mode() == ApprovalMode::Plan && !read_only {
             return Err(AppError::Agent(
                 "Approval mode changed to Plan; start a new read-only Codex turn".into(),
             ));
         }
         if turns.contains_key(&turn_id)
-            || !crate::agent::teams::can_schedule(
-                &active,
-                team_id.as_deref(),
-                read_only,
-                team.as_ref().map_or(1, |team| team.limit),
-            )
+            || !background
+                && !crate::agent::teams::can_schedule(
+                    &active,
+                    team_id.as_deref(),
+                    read_only,
+                    team.as_ref().map_or(1, |team| team.limit),
+                )
         {
             return Err(AppError::Agent(
                 "Agent limit or single-writer scheduling prevents this turn from starting".into(),
@@ -222,6 +260,7 @@ pub async fn start_turn(
                 read_only,
                 role: personality.as_ref().map(|p| p.role.clone()),
                 sink: on_event.clone(),
+                background,
             },
         );
     }

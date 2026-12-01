@@ -1,12 +1,49 @@
-import { useId, useState } from 'react'
+import { useId, useState, type MouseEvent } from 'react'
+
+import { AGENTS, type AgentId } from '../lib/settings'
 
 type Run = { chatId: string; title: string; work: string }
 
-export function RunningAgents({ runs, onSelect }: { runs: Run[]; onSelect: (chatId: string) => void }) {
+/// A task started with "Run in background". It keeps its row after it ends so
+/// the outcome is still there when the user comes back.
+export type BackgroundRun = {
+  turnId: string
+  chatId: string
+  agent: AgentId
+  startedAt: number
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  finishedAt?: number
+}
+
+type BackgroundRow = BackgroundRun & { title: string; waiting: boolean }
+
+const STATUS: Record<BackgroundRun['status'], string> = {
+  running: 'Running', completed: 'Finished', failed: 'Failed', cancelled: 'Stopped',
+}
+
+function elapsed(from: number, to?: number) {
+  if (!to) return ''
+  const seconds = Math.max(0, Math.round((to - from) / 1000))
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+}
+
+export function RunningAgents({ runs, background = [], onSelect, onStop, onClear }: {
+  runs: Run[]
+  background?: BackgroundRow[]
+  onSelect: (chatId: string) => void
+  onStop?: (turnId: string) => void
+  onClear?: () => void
+}) {
   const [open, setOpen] = useState(false)
   const cardId = useId()
   const titleId = useId()
   const label = runs.length ? `Running agents (${runs.length})` : 'Running agents'
+  const foreground = runs.filter((run) => !background.some((row) => row.chatId === run.chatId && row.status === 'running'))
+  const finished = background.filter((run) => run.status !== 'running')
+  const select = (event: MouseEvent<HTMLElement>, chatId: string) => {
+    event.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()
+    onSelect(chatId)
+  }
 
   return (
     <>
@@ -28,24 +65,43 @@ export function RunningAgents({ runs, onSelect }: { runs: Run[]; onSelect: (chat
             </svg>
           </button>
         </header>
-        {runs.length === 0 ? (
-          <p className="agents-empty">No agents running.<span>Start a task to see its progress here.</span></p>
-        ) : (
-          <ul>
-            {runs.map((run) => (
+        {runs.length === 0 && finished.length === 0 ? (
+          <p className="agents-empty">No agents running.<span>Start a task, or use Run in background, to see its progress here.</span></p>
+        ) : <>
+          {foreground.length > 0 && <ul>
+            {foreground.map((run) => (
               <li key={run.chatId}>
-                <button type="button" title={`${run.title} · ${run.work}`} onClick={(event) => {
-                  event.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()
-                  onSelect(run.chatId)
-                }}>
+                <button type="button" title={`${run.title} · ${run.work}`} onClick={(event) => select(event, run.chatId)}>
                   <span className="agent-live" aria-hidden="true" />
                   <strong>{run.title}</strong>
                   <small>{run.work}</small>
                 </button>
               </li>
             ))}
-          </ul>
-        )}
+          </ul>}
+          {background.length > 0 && <>
+            <h3 className="agents-section">Background tasks
+              {finished.length > 0 && onClear && <button type="button" className="ghost" onClick={onClear}>Clear finished</button>}
+            </h3>
+            <ul>
+              {background.map((run) => (
+                <li key={run.turnId} className="agents-background" data-status={run.status}>
+                  <button type="button" title={`Open ${run.title}`} onClick={(event) => select(event, run.chatId)}>
+                    <span className={run.status === 'running' ? 'agent-live' : 'agent-done'} data-status={run.status} aria-hidden="true" />
+                    <strong>{run.title}</strong>
+                    <small>
+                      {run.waiting ? 'Waiting for approval' : STATUS[run.status]}
+                      {' · '}{AGENTS[run.agent]?.name ?? run.agent}
+                      {run.finishedAt ? ' · ' + elapsed(run.startedAt, run.finishedAt) : ''}
+                    </small>
+                  </button>
+                  {run.status === 'running' && onStop && <button type="button" className="ghost agents-stop"
+                    aria-label={`Stop ${run.title}`} onClick={() => onStop(run.turnId)}>Stop</button>}
+                </li>
+              ))}
+            </ul>
+          </>}
+        </>}
       </div>
     </>
   )

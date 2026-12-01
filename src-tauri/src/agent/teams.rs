@@ -51,9 +51,29 @@ pub fn can_schedule(
             .all(|(reader, owner)| team.is_some() && *owner == team && (read_only && *reader))
 }
 
+/// How many "Run in background" turns may be live at once.
+pub const MAX_BACKGROUND: usize = 4;
+
+/// Whether a background turn on `harness` may start beside the live turns,
+/// given as (harness, background). Nova serialises every turn on one pipe
+/// session, so a second Nova turn would only wait silently; it is refused.
+pub fn can_run_in_background(live: &[(&str, bool)], harness: &str) -> bool {
+    live.iter().filter(|(_, background)| *background).count() < MAX_BACKGROUND
+        && !(harness == "nova" && live.iter().any(|(id, _)| *id == "nova"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_turns_are_capped_and_nova_runs_alone() {
+        assert!(can_run_in_background(&[("claude", false)], "codex"));
+        assert!(!can_run_in_background(&[("nova", false)], "nova"));
+        assert!(can_run_in_background(&[("nova", true)], "claude"));
+        let full = vec![("codex", true); MAX_BACKGROUND];
+        assert!(!can_run_in_background(&full, "claude"));
+    }
     #[test]
     fn only_readers_overlap_and_limits_include_the_coordinator() {
         assert!(can_schedule(&[(true, Some("run"))], Some("run"), true, 2));
