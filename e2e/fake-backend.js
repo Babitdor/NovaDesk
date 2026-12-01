@@ -26,6 +26,11 @@ const fake = {
   cancelled: new Set(),
 }
 window.__fake = fake
+/// Delivers an event to the page as Rust's emit would, e.g. a tool call:
+/// `__fake.emit('nova:tool-call', { id, name, args })`.
+fake.emit = (event, payload) => {
+  for (const handler of fake.handlers?.[event] ?? []) window.__TAURI_INTERNALS__.runCallback(handler, { event, id: 0, payload })
+}
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const resolvers = new Map()
@@ -63,6 +68,7 @@ mockIPC(async (cmd, args = {}) => {
   // count how often the app subscribes and unsubscribes.
   if (cmd === 'plugin:event|listen') {
     fake.listeners.listen[args.event] = (fake.listeners.listen[args.event] ?? 0) + 1
+    ;((fake.handlers ??= {})[args.event] ??= []).push(args.handler)
     return args.handler
   }
   if (cmd === 'plugin:event|unlisten') { fake.listeners.unlisten++; return null }

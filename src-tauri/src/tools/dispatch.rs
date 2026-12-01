@@ -202,11 +202,19 @@ async fn native(
             .await
         }
         "read_browser" => {
-            let max = arguments
-                .get("maxElements")
-                .and_then(Value::as_u64)
-                .unwrap_or(60);
-            browser::read(context.app()?, max).await
+            let number = |key: &str, default: u64| {
+                arguments
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .unwrap_or(default)
+            };
+            browser::read(
+                context.app()?,
+                number("maxElements", 80),
+                number("offset", 0),
+                number("maxChars", 6000),
+            )
+            .await
         }
         "browser_action" => browser::action(context.app()?, &text(arguments, "action")?).await,
         "browser_click" => browser::click(context.app()?, &text(arguments, "ref")?).await,
@@ -215,13 +223,115 @@ async fn native(
             let contents = arguments["text"]
                 .as_str()
                 .ok_or_else(|| AppError::Tools("text must be a string".into()))?;
-            browser::type_text(context.app()?, reference, contents).await
+            let submit = arguments["submit"].as_bool().unwrap_or(false);
+            browser::type_text(context.app()?, reference, contents, submit).await
         }
+        "browser_press" => {
+            let reference = arguments.get("ref").and_then(Value::as_str);
+            browser::press(context.app()?, reference, &text(arguments, "key")?).await
+        }
+        "browser_scroll" => {
+            let reference = arguments.get("ref").and_then(Value::as_str);
+            let direction = arguments
+                .get("direction")
+                .and_then(Value::as_str)
+                .unwrap_or("down");
+            browser::scroll(context.app()?, reference, direction).await
+        }
+        "browser_select" => {
+            browser::select(
+                context.app()?,
+                &text(arguments, "ref")?,
+                &text(arguments, "option")?,
+            )
+            .await
+        }
+        "browser_wait" => {
+            let optional = |key: &str| {
+                arguments
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+            };
+            let timeout = arguments
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(10_000);
+            browser::wait(
+                context.app()?,
+                optional("text"),
+                optional("selector"),
+                timeout,
+            )
+            .await
+        }
+        "ask_user" => ask_user(context, tools, arguments).await,
         "capture_browser" => browser::capture(context.app()?).await,
         other => Err(AppError::Tools(format!(
             "{other} is in the catalogue but has no handler; that is a bug"
         ))),
     }
+}
+
+/// The question tool: validated here, rendered by the page in the asking
+/// task's composer, answered by a person. The page gets the task id from the
+/// caller's scope, never from the model, so a question cannot be planted in
+/// another task.
+async fn ask_user(
+    context: &CallContext,
+    tools: &ToolsState,
+    arguments: &Value,
+) -> Result<Value, AppError> {
+    let question = text(arguments, "question")?;
+    if question.chars().count() > 2000 {
+        return Err(AppError::Tools(
+            "the question is longer than 2000 characters".into(),
+        ));
+    }
+    let options: Vec<String> = match arguments.get("options") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(|option| option.trim().chars().take(200).collect::<String>())
+                    .filter(|option| !option.is_empty())
+                    .ok_or_else(|| AppError::Tools("options must be non-empty strings".into()))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(AppError::Tools(
+                "options must be an array of strings".into(),
+            ))
+        }
+    };
+    if options.len() > 8 {
+        return Err(AppError::Tools("offer at most 8 options".into()));
+    }
+    let allow_free_text = arguments["allowFreeText"].as_bool().unwrap_or(true);
+    if options.is_empty() && !allow_free_text {
+        return Err(AppError::Tools(
+            "a question without options must allow a typed answer".into(),
+        ));
+    }
+    let scope = arguments["_desktopTurnId"]
+        .as_str()
+        .and_then(|turn| tools.scope_for_turn(turn));
+    crate::tools::frontend::ask_within(
+        context.app()?,
+        tools,
+        "ask_user",
+        json!({
+            "question": question,
+            "options": options,
+            "multiple": arguments["multiple"].as_bool().unwrap_or(false),
+            "allowFreeText": allow_free_text,
+            "chatId": scope.as_ref().map(|scope| scope.chat_id.clone()),
+            "turnId": scope.as_ref().map(|scope| scope.turn_id.clone()),
+        }),
+        crate::tools::frontend::QUESTION_TIMEOUT,
+    )
+    .await
 }
 
 fn require_state(context: &CallContext) -> Result<&crate::AppState, AppError> {
@@ -278,6 +388,40 @@ mod tests {
                 Err(_) => {}
             }
         }
+    }
+
+    #[tokio::test]
+    async fn ask_user_validates_before_it_reaches_the_window() {
+        let workspace = TempDir::new("dispatch-ask");
+        let data = TempDir::new("dispatch-ask-data");
+        let context = context(&workspace, &data);
+        let tools = ToolsState::default();
+        let refused = |arguments: Value| {
+            let context = &context;
+            let tools = &tools;
+            async move {
+                call(context, tools, "ask_user", arguments)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            }
+        };
+        assert!(refused(json!({})).await.contains("question is required"));
+        assert!(refused(
+            json!({"question":"Pick","options":["a","b","c","d","e","f","g","h","i"]})
+        )
+        .await
+        .contains("at most 8"));
+        assert!(refused(json!({"question":"Pick","allowFreeText":false}))
+            .await
+            .contains("must allow a typed answer"));
+        assert!(refused(json!({"question":"Pick","options":[""]}))
+            .await
+            .contains("non-empty"));
+        // Valid input gets as far as needing the window.
+        assert!(refused(json!({"question":"Pick","options":["a"]}))
+            .await
+            .contains("Nova window"));
     }
 
     #[tokio::test]

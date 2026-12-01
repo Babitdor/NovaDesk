@@ -339,11 +339,22 @@ fn listing() -> Vec<Value> {
         .collect()
 }
 
-fn tool_content(value: Value, is_error: bool) -> Value {
-    json!({
-        "content": [{ "type": "text", "text": value.to_string() }],
-        "isError": is_error,
-    })
+/// A result that carries `_image: { mimeType, data }` (capture_browser) goes
+/// out as MCP image content beside the rest of the result as text, so a model
+/// can see the picture instead of only being told where it was saved.
+fn tool_content(mut value: Value, is_error: bool) -> Value {
+    let image = value
+        .as_object_mut()
+        .and_then(|object| object.remove("_image"));
+    let mut content = vec![json!({ "type": "text", "text": value.to_string() })];
+    if let Some(image) = image.filter(|image| image["data"].is_string()) {
+        content.push(json!({
+            "type": "image",
+            "data": image["data"],
+            "mimeType": image["mimeType"].as_str().unwrap_or("image/png"),
+        }));
+    }
+    json!({ "content": content, "isError": is_error })
 }
 
 fn result_body(id: Value, result: Value) -> Value {
@@ -496,6 +507,29 @@ pub async fn start(app: tauri::AppHandle, state: crate::AppState) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_result_becomes_image_content_beside_the_text() {
+        let content = tool_content(
+            json!({"path":"a.png","_image":{"mimeType":"image/png","data":"AAAA"}}),
+            false,
+        );
+        let items = content["content"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["type"], "image");
+        assert_eq!(items[1]["data"], "AAAA");
+        assert!(
+            !items[0]["text"].as_str().unwrap().contains("AAAA"),
+            "the base64 is not repeated as text"
+        );
+        assert_eq!(
+            tool_content(json!({"ok":true}), false)["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn reads_a_request_line_and_its_headers() {

@@ -7,6 +7,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { ChatLog } from './components/ChatLog'
 import { Composer } from './components/Composer'
 import { Interrupt } from './components/Interrupt'
+import { AskUser } from './components/AskUser'
+import { parseQuestion, skipped, type Question, type QuestionAnswer } from './lib/questions'
 import { RightPanel } from './components/RightPanel'
 import { Settings, type Section } from './components/Settings'
 import { Sidebar } from './components/Sidebar'
@@ -168,6 +170,15 @@ export default function App() {
   const [interrupts, setInterrupts] = useState<InterruptRequest[]>([])
   /// Foreground resets must not drop the approvals a background turn is waiting on.
   const clearForegroundInterrupts = () => setInterrupts((queue) => queue.filter((request) => backgroundLive.current.has(request.turnId)))
+  /// ask_user questions waiting on the person, oldest first; the tool call that
+  /// asked each one is parked on its resolver until it is answered or dropped.
+  const [questions, setQuestions] = useState<Question[]>([])
+  const questionReplies = useRef(new Map<string, (answer: QuestionAnswer) => void>())
+  const settleQuestion = (id: string, answer: QuestionAnswer) => {
+    questionReplies.current.get(id)?.(answer)
+    questionReplies.current.delete(id)
+    setQuestions((pending) => pending.filter((question) => question.id !== id))
+  }
   const [linkedTask, setLinkedTask] = useState<string | null>(() => {
     try { return localStorage.getItem(NOVACONNECT_KEY) } catch { return null }
   })
@@ -1250,6 +1261,18 @@ export default function App() {
         setNotice(message)
         throw new Error(message)
       }
+      if (name === 'ask_user') {
+        // The scope names the task by the id its turn ran under; the rail may
+        // know it by its own id after a harness switch.
+        const asked = typeof args.chatId === 'string' ? chats.find((chat) => chat.id === args.chatId || chat.connectionId === args.chatId) : undefined
+        const question = parseQuestion({ ...args, chatId: asked?.id }, live.current?.chatId ?? active.id, crypto.randomUUID())
+        setQuestions((pending) => [...pending, question])
+        if (question.chatId !== active.id) {
+          const title = chats.find((chat) => chat.id === question.chatId)?.title ?? 'A task'
+          setNotice(`“${title}” is asking you a question.`)
+        }
+        return new Promise<QuestionAnswer>((resolve) => questionReplies.current.set(question.id, resolve))
+      }
       if (name !== 'open_browser') return tasks(name, args)
       if (typeof args.url !== 'string') throw new Error('url is required')
       if (settings || browserOpening.current || document.querySelector('dialog:modal, [popover]:popover-open')) throw new Error('The browser pane is busy. Close the open menu or dialog and try again.')
@@ -1336,7 +1359,18 @@ export default function App() {
   /// Streaming changes the chat on every delta, so publishing waits for a
   /// quiet half second instead of crossing IPC per token.
   const linkedChat = linkedTask ? chats.find((chat) => chat.id === linkedTask) : undefined
-  const linkedWaiting = Boolean(linkedChat && interrupts.some((request) => request.chatId === linkedChat.id))
+  const linkedWaiting = Boolean(linkedChat && (interrupts.some((request) => request.chatId === linkedChat.id)
+    || questions.some((question) => question.chatId === linkedChat.id)))
+  /// A question whose task stopped running can no longer be answered: its tool
+  /// call is told so instead of waiting out the half hour.
+  useEffect(() => {
+    for (const question of questions) {
+      const chat = chats.find((entry) => entry.id === question.chatId)
+      if (!chat || chat.state !== 'running') {
+        queueMicrotask(() => settleQuestion(question.id, skipped('The task stopped before the question was answered.')))
+      }
+    }
+  })
   useEffect(() => {
     const timer = setTimeout(() => {
       void publishNovaConnect(linkedChat ? {
@@ -1408,7 +1442,8 @@ export default function App() {
   const activeBackground = backgroundRuns.find((run) => run.chatId === active.id && run.status === 'running')
   const busy = running?.chatId === active.id || (crewActive && active.state === 'running') || Boolean(activeBackground)
   const interrupt = busy ? interrupts.find((request) => request.chatId === active.id) ?? (activeBackground ? undefined : interrupts[0]) : undefined
-  const work = interrupt ? 'Waiting for approval'
+  const activeQuestion = questions.find((question) => question.chatId === active.id)
+  const work = interrupt ? 'Waiting for approval' : activeQuestion ? 'Waiting for your answer'
     : lastItem?.kind === 'tool' && lastItem.ok === undefined ? `Running ${lastItem.label}`
       : lastItem?.kind === 'assistant' ? 'Writing response' : 'Working'
   const selectModel = ({ agent: nextAgent, model, effort }: ModelSelection, role?: CrewRole) => {
@@ -1507,6 +1542,9 @@ export default function App() {
             compact={preferences.compactConversation} expandTools={preferences.expandToolActivity}
             onFork={forkFrom} />
           {interrupt?.speaker && <small className="approval-owner">{CREW[interrupt.speaker.role].name} · {interrupt.speaker.harness ?? preferences.crew[interrupt.speaker.role]?.agent ?? 'nova'} · {interrupt.turnId.slice(0,8)}</small>}
+          {activeQuestion && !interrupt && <AskUser key={activeQuestion.id} question={activeQuestion}
+            agent={AGENTS[agent]?.name ?? 'The agent'}
+            onAnswer={(answer) => settleQuestion(activeQuestion.id, answer ?? skipped('The user skipped the question.'))} />}
           {interrupt && <Interrupt key={interrupt.turnId + interrupt.interruptId} request={interrupt} pending={replyPending}
             onReply={(reply) => void answer(reply, interrupt)} />}
           {bridge && <div className="approval bridge-approval">

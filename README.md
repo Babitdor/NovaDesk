@@ -45,8 +45,9 @@ keystroke away from the conversation that caused it.
   layers that lean with the pointer, the stars nearest the cursor brighten, a click
   throws a burst of sparks, and meteors cross every few seconds. `Still sky` in
   Appearance freezes it to one frame, and reduced-motion does the same on its own.
-- **A tool surface the harness can call.** Settings → Tools lists the thirty-two
-  things a harness may ask Nova to do — tasks and their queue, the browser pane, files,
+- **A tool surface the harness can call.** Settings → Tools lists the forty-one
+  things a harness may ask Nova to do — tasks and their queue, asking you a question, the
+  browser pane (read, click, type, keys, select, scroll, wait, screenshot), files,
   the project and skill catalogues — and which harnesses can ask at all. A loopback MCP
   endpoint answers, and `nova-tools`, a small stdio shim, is what each CLI starts.
 - **Reply compression.** The composer's squeeze button (or `/compress caveman ultra`,

@@ -141,11 +141,25 @@ pub async fn browser_open(
     }
 
     let window = main_window(&app)?;
+    let opener = app.clone();
     let view = window
         .add_child(
             WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(target))
                 .on_navigation(|url| matches!(url.scheme(), "http" | "https"))
-                .on_new_window(|_, _| NewWindowResponse::Deny)
+                // A target=_blank link or window.open has nowhere to go in a
+                // single pane, so it opens in this one instead of doing nothing
+                // (which left agents clicking links that never navigated).
+                .on_new_window(move |url, _| {
+                    if matches!(url.scheme(), "http" | "https") {
+                        let app = opener.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(view) = app.get_webview(BROWSER_LABEL) {
+                                let _ = view.navigate(url);
+                            }
+                        });
+                    }
+                    NewWindowResponse::Deny
+                })
                 .on_page_load(|view, page| {
                     if page.event() == PageLoadEvent::Finished {
                         let _ = view.app_handle().emit_to(

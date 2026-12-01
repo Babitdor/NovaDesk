@@ -44,6 +44,21 @@ pub async fn ask(
     name: &str,
     arguments: Value,
 ) -> Result<Value, AppError> {
+    ask_within(app, tools, name, arguments, REPLY_TIMEOUT).await
+}
+
+/// How long ask_user waits for a person before the agent is told nobody answered.
+pub const QUESTION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// `ask` with a caller-chosen wait, for calls a person answers (ask_user)
+/// rather than the window answering from memory.
+pub async fn ask_within(
+    app: &AppHandle,
+    tools: &ToolsState,
+    name: &str,
+    arguments: Value,
+    wait: Duration,
+) -> Result<Value, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
     let (sender, receiver) = tools.wait_reply();
     tools.register_reply(&id, sender);
@@ -61,7 +76,7 @@ pub async fn ask(
         AppError::Tools(format!("could not reach the window: {err}"))
     })?;
 
-    match tokio::time::timeout(REPLY_TIMEOUT, receiver).await {
+    match tokio::time::timeout(wait, receiver).await {
         Ok(Ok(answer)) => {
             if answer.get("ok").and_then(Value::as_bool) == Some(true) {
                 Ok(answer.get("value").cloned().unwrap_or(Value::Null))
@@ -82,7 +97,7 @@ pub async fn ask(
             tools.take_reply(&id);
             Err(AppError::Tools(format!(
                 "{name} was not answered within {} seconds",
-                REPLY_TIMEOUT.as_secs()
+                wait.as_secs()
             )))
         }
     }

@@ -25,6 +25,10 @@ use std::time::Duration;
 /// large tree); a hung app must not hang the harness forever.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// ask_user waits on a person, not on the app: the endpoint holds the
+/// question for up to 30 minutes, so the shim waits a little longer than that.
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(31 * 60);
+
 /// Where the endpoint is and what to present to it.
 ///
 /// NOVA_TOOLS_FILE wins: Nova writes the endpoint and this launch's token into a
@@ -183,8 +187,13 @@ fn post(target: &Target, token: &str, harness: &str, body: &str) -> Result<Strin
             target.host, target.port
         )
     })?;
+    let wait = if body.contains("tools/call") && body.contains("ask_user") {
+        QUESTION_TIMEOUT
+    } else {
+        REPLY_TIMEOUT
+    };
     stream
-        .set_read_timeout(Some(REPLY_TIMEOUT))
+        .set_read_timeout(Some(wait))
         .map_err(|err| err.to_string())?;
     stream
         .set_write_timeout(Some(REPLY_TIMEOUT))

@@ -4495,7 +4495,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 
 
 /* Settings → Usage: one block per harness, read from its own session logs. */
-.usage-range { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.usage-range { display: inline-flex; gap: 4px; flex-wrap: nowrap; flex-shrink: 0; }
 .usage-range button { padding: var(--settings-control-padding); }
 .usage-row { display: grid; gap: 6px; padding: 12px 15px; }
 .usage-row + .usage-row { border-top: 1px solid var(--settings-rule); }
@@ -4562,3 +4562,9 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .subagent-strip li[data-status='failed'] .subagent-status { color: var(--proof-ink, #e5484d); }
 .subagent-preview, .subagent-detail { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.45 var(--f-mono); color: var(--muted); }
 .subagent-detail { max-height: 30vh; overflow: auto; color: var(--ink); }
+
+/* ask_user: an agent's question above the composer. */
+.ask-user-from { display: block; font: 500 10.5px/1.3 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--accent); }
+.ask-user-question { margin: 4px 0 8px; font-size: 15px; font-weight: 600; }
+.ask-user-question p { margin: 0; }
+.ask-user textarea { width: 100%; resize: vertical; font: inherit; }
