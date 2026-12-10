@@ -34,6 +34,8 @@ export function toolLabel(label:string) {
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/_/g, ' ').replace(/\b(?:eval)\b/gi, 'Run code')
     .replace(/\s+/g, ' ').trim()
+    // Composio's slugs are SHOUTED (GMAIL_SEND_EMAIL): read them as a sentence.
+    .replace(/^[A-Z0-9 ]*[A-Z][A-Z0-9 ]*$/, (all) => all[0] + all.slice(1).toLowerCase())
 }
 
 /// Tool arguments arrive as JSON, and the interesting half of one — a diff, a

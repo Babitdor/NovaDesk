@@ -4410,6 +4410,12 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .tool-row-detail .tool-output { max-height:220px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; }
 .activity-items .thinking-panel { border:0; background:none; }
 .thinking-text { padding:4px 12px 12px; max-height:280px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.7 var(--f-mono); color:var(--muted); }
+/* Inside an activity group the group already scrolls: a second scroller in it
+   traps the wheel and shows two bars. */
+.activity-items .thinking-text { max-height:none; overflow:visible; }
+/* The bot chat column is short and is itself the scroller, so the group grows
+   with its content instead of becoming a small box inside it. */
+.bots-shell .activity-items { max-height:none; overflow:visible; }
 
 .team-members { container: settings / inline-size; max-width: 960px; margin-inline: auto; }
 .team-members .settings-row > span:first-child { flex: 1; }
