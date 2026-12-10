@@ -57,5 +57,27 @@ test('task tools read, search, update, open and start the named task', async () 
     { id:'reply', kind:'assistant', text:'Public reply' }]
   const transcript = await tool('read_task', { taskId:chat.id }) as { messages:Array<{ role:string; text:string }> }
   assert.deepEqual(transcript.messages, [{ role:'assistant', text:'Public reply', author:null }])
+  // A phone picks a folder only among the ones NovaDesk has opened.
+  let open: string | null = null
+  const projects = [{ root:'C:/work/app', name:'app' }]
+  const started: Array<[string, string | undefined]> = []
+  const folderTool = taskTools({ ...deps, workspace: () => open, projects: () => projects,
+    start: async (id, _text, folder) => { started.push([id, folder]); return true } })
+  const fresh = await folderTool('create_task', { title:'Phone task' }) as { taskId:string }
+  await assert.rejects(folderTool('send_message', { taskId:fresh.taskId, text:'go' }), /No folder is open/)
+  await assert.rejects(folderTool('send_message', { taskId:fresh.taskId, text:'go', folder:'C:/elsewhere' }), /not one NovaDesk has opened/)
+  await folderTool('send_message', { taskId:fresh.taskId, text:'go', folder:'C:/work/app' })
+  assert.deepEqual(started, [[fresh.taskId, 'C:/work/app']])
+  const placed = await folderTool('create_task', { title:'In app', folder:'C:/work/app' }) as { taskId:string; workspace:string }
+  assert.equal(placed.workspace, 'C:/work/app')
+  assert.equal(chats.find((c) => c.id === placed.taskId)?.workspace, 'C:/work/app')
+  const listing = await folderTool('list_tasks', {}) as { projects:unknown[]; workspace:string | null }
+  assert.deepEqual([listing.projects, listing.workspace], [projects, null])
+  // NovaConnect asks for the detailed view: ids, and the thinking a harness should not read.
+  const detailed = await tool('read_task', { taskId:chat.id, detail:true }) as { messages:unknown[] }
+  assert.deepEqual(detailed.messages, [
+    { id:'thought', role:'thinking', text:'Harness summary', active:false },
+    { id:'reply', role:'assistant', text:'Public reply', author:null },
+  ])
   assert.equal((await tool('search_tasks', { query:'Harness summary' }) as { hits:unknown[] }).hits.length, 0)
 })

@@ -496,7 +496,7 @@ pub async fn bot_screen(
 }
 
 /// A file name in a folder the bot owns, never a path out of it.
-fn inside(dir: &Path, name: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn inside(dir: &Path, name: &str) -> Result<PathBuf, AppError> {
     if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
         return Err(AppError::PathEscape(name.into()));
     }

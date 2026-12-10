@@ -31,13 +31,24 @@ use crate::AppState;
 /// Fixed, so the link a phone saved keeps working across launches.
 pub const PORT: u16 = 47800;
 const PAGE: &str = include_str!("mobile.html");
-const ALLOWED: [&str; 5] = [
+const ALLOWED: [&str; 10] = [
     "list_tasks",
     "read_task",
     "create_task",
     "send_message",
     "interrupt_task",
+    "steer_task",
+    "queue_message",
+    "rename_task",
+    "pin_task",
+    "archive_task",
 ];
+/// What one reply to a phone may hold: the relay carries frames of at most
+/// 256 KiB, and sealing (JSON, then base64) grows a reply by about 1.8 times.
+const PHONE_BYTES: usize = 120_000;
+const PHONE_TEXT: usize = 16_000;
+const PHONE_OUTPUT: usize = 4_000;
+const PHONE_INPUT: usize = 2_000;
 
 /// The accept loop and the pairing link it answers to.
 static RUNNING: Mutex<Option<(tauri::async_runtime::JoinHandle<()>, String)>> = Mutex::new(None);
@@ -191,7 +202,11 @@ pub async fn call(call: &Value, app: &AppHandle, state: &AppState) -> Value {
     match call["method"].as_str() {
         Some("initialize") => result_body(
             id,
-            json!({ "serverInfo": { "name": "nova-desktop", "version": env!("CARGO_PKG_VERSION") } }),
+            json!({
+                "serverInfo": { "name": "nova-desktop", "version": env!("CARGO_PKG_VERSION") },
+                // NovaConnect shows its Bots tab when this is set (bots/phone.rs).
+                "capabilities": { "bots": 1 },
+            }),
         ),
         Some("tools/call") => {
             let name = call["params"]["name"].as_str().unwrap_or_default();
@@ -200,8 +215,21 @@ pub async fn call(call: &Value, app: &AppHandle, state: &AppState) -> Value {
                 Value::Null => json!({}),
                 _ => return error_body(id, -32602, "arguments must be an object"),
             };
+            if name == "list_commands" {
+                return result_body(
+                    id,
+                    tool_content(json!({ "commands": phone_commands() }), false),
+                );
+            }
             if name == "respond_approval" {
                 let body = match respond_approval(state, &arguments).await {
+                    Ok(value) => tool_content(value, false),
+                    Err(err) => tool_content(json!(err.to_string()), true),
+                };
+                return result_body(id, body);
+            }
+            if let Some(outcome) = crate::bots::phone::call(name, &arguments, app).await {
+                let body = match outcome {
                     Ok(value) => tool_content(value, false),
                     Err(err) => tool_content(json!(err.to_string()), true),
                 };
@@ -211,6 +239,7 @@ pub async fn call(call: &Value, app: &AppHandle, state: &AppState) -> Value {
                 return error_body(id, -32602, "that tool is not available to phones");
             }
             let task = arguments["taskId"].as_str().map(str::to_owned);
+            let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
             let context =
                 crate::tools::dispatch::CallContext::in_app(app.clone(), state.clone()).await;
             let outcome =
@@ -220,6 +249,7 @@ pub async fn call(call: &Value, app: &AppHandle, state: &AppState) -> Value {
                     if name == "read_task" && value.is_object() {
                         let task = task.or_else(|| value["taskId"].as_str().map(str::to_owned));
                         value["approvals"] = approvals(state, task.as_deref().unwrap_or_default());
+                        fit_for_phone(&mut value, offset);
                     }
                     tool_content(value, false)
                 }
@@ -229,6 +259,75 @@ pub async fn call(call: &Value, app: &AppHandle, state: &AppState) -> Value {
         }
         _ => error_body(id, -32601, "unknown method"),
     }
+}
+
+fn clip(value: &mut Value, key: &str, limit: usize) -> bool {
+    match value.get(key).and_then(Value::as_str) {
+        Some(text) if text.chars().count() > limit => {
+            value[key] = json!(text.chars().take(limit).collect::<String>());
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Keeps a transcript page within one relay frame: long tool output and text are
+/// clipped (marked `truncated`), and when the page is still too large it ends
+/// early, with `nextOffset` pointing at the first message left out. Only exact
+/// for the detailed view, where every item is a message; the plain view only clips.
+fn fit_for_phone(page: &mut Value, offset: usize) {
+    let Some(messages) = page["messages"].as_array_mut() else {
+        return;
+    };
+    for message in messages.iter_mut() {
+        let cut = clip(message, "output", PHONE_OUTPUT)
+            | clip(message, "input", PHONE_INPUT)
+            | clip(message, "text", PHONE_TEXT);
+        if cut {
+            message["truncated"] = json!(true);
+        }
+    }
+    let detailed = messages.first().is_some_and(|m| m.get("id").is_some());
+    if !detailed {
+        return;
+    }
+    let mut size = 0;
+    let mut keep = messages.len();
+    for (index, message) in messages.iter().enumerate() {
+        size += message.to_string().len();
+        if size > PHONE_BYTES && index > 0 {
+            keep = index;
+            break;
+        }
+    }
+    if keep < messages.len() {
+        messages.truncate(keep);
+        page["nextOffset"] = json!(offset + keep);
+    }
+}
+
+/// Nova's command list, synced from the CLI (`src/lib/nova-commands.json`).
+const NOVA_COMMANDS: &str = include_str!("../../../src/lib/nova-commands.json");
+
+/// The slash commands a phone can usefully send: NovaDesk's own that act on the
+/// task (new, stop, compress), then Nova's chat commands. Commands that open
+/// Desktop windows or Nova's terminal are left out: nobody is at the screen.
+fn phone_commands() -> Vec<Value> {
+    let mut commands = vec![
+        json!({ "command": "new", "description": "Start a new task" }),
+        json!({ "command": "stop", "description": "Stop the running turn" }),
+        json!({ "command": "compress", "description": "Reply compression: caveman or ponytail, with a level, or off" }),
+    ];
+    let nova: Vec<Vec<String>> = serde_json::from_str(NOVA_COMMANDS).unwrap_or_default();
+    for entry in nova {
+        if let [name, _canonical, description, surface] = entry.as_slice() {
+            let taken = commands.iter().any(|c| c["command"] == json!(name));
+            if surface == "chat" && name != "?" && !taken {
+                commands.push(json!({ "command": name, "description": description }));
+            }
+        }
+    }
+    commands
 }
 
 /// Tool and plan decisions a task is waiting on. A question needs typing, so it
@@ -299,6 +398,44 @@ mod tests {
         assert_eq!(token(&file, false).unwrap(), first);
         assert_ne!(token(&file, true).unwrap(), first);
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn a_page_for_the_phone_fits_one_relay_frame() {
+        let long = "x".repeat(50_000);
+        let messages: Vec<Value> = (0..40)
+            .map(|n| json!({ "id": format!("i{n}"), "role": "tool", "label": "run", "input": long, "output": long }))
+            .collect();
+        let mut page = json!({ "nextOffset": null, "messages": messages });
+        fit_for_phone(&mut page, 80);
+        let kept = page["messages"].as_array().unwrap();
+        assert!(kept.len() < 40 && !kept.is_empty());
+        assert!(page.to_string().len() < PHONE_BYTES + 10_000);
+        assert_eq!(page["nextOffset"], json!(80 + kept.len()));
+        assert_eq!(kept[0]["output"].as_str().unwrap().len(), PHONE_OUTPUT);
+        assert_eq!(kept[0]["truncated"], json!(true));
+
+        // The plain view (no ids) is only clipped, never re-paged.
+        let mut plain =
+            json!({ "nextOffset": null, "messages": [{ "role": "assistant", "text": long }] });
+        fit_for_phone(&mut plain, 0);
+        assert_eq!(plain["nextOffset"], Value::Null);
+        assert_eq!(
+            plain["messages"][0]["text"].as_str().unwrap().len(),
+            PHONE_TEXT
+        );
+    }
+
+    #[test]
+    fn phones_get_desktop_and_nova_chat_commands() {
+        let commands = phone_commands();
+        let names: Vec<&str> = commands
+            .iter()
+            .filter_map(|c| c["command"].as_str())
+            .collect();
+        assert_eq!(&names[..3], ["new", "stop", "compress"]);
+        assert!(names.len() > 10, "Nova's chat commands follow");
+        assert!(!names.contains(&"settings") && !names.contains(&"terminal"));
     }
 
     #[test]

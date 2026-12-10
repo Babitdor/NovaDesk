@@ -5,6 +5,7 @@
 //! Hermes.
 
 pub mod composio;
+pub mod phone;
 pub mod prompt;
 pub mod routines;
 pub mod runner;

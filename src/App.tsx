@@ -159,7 +159,8 @@ export default function App() {
   const toolHandler = useRef<ToolHandler>(() => {
     throw new Error('the tool bridge is not ready yet')
   })
-  const deferredSend = useRef<{ chatId: string; text: string; settle: (ok: boolean) => void } | null>(null)
+  const deferredSend = useRef<{ chatId: string; text: string; settle: (ok: boolean) => void; root?: string } | null>(null)
+
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [preferredRailWidth, setRailWidth] = useState(defaultRailWidth)
   const [preferredPanelWidth, setPanelWidth] = useState(defaultPanelWidth)
@@ -446,17 +447,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', shortcut)
   }, [selectView])
 
-  const openFolder = async (path?: string) => {
-    if (live.current || crewRun.current || folderBusy) return
+  /// Opens a folder (the picker without `path`); resolves to the folder now open, or null.
+  const openFolder = async (path?: string): Promise<string | null> => {
+    if (live.current || crewRun.current || folderBusy) return null
     const allowed = await new Promise<boolean>((resolve) => {
       const request = new CustomEvent('nova:before-workspace-change', { cancelable:true, detail:resolve })
       if (window.dispatchEvent(request)) resolve(true)
     })
-    if (!allowed || live.current || crewRun.current) return
+    if (!allowed || live.current || crewRun.current) return null
     setFolderBusy(true)
     try {
       const picked = await (path ? setWorkspace(path) : pickWorkspace())
-      if (!picked) return
+      if (!picked) return null
       setFolder(picked)
       setOfferedWorkspace(picked.root)
       setNotice(null)
@@ -470,8 +472,10 @@ export default function App() {
         setChats((previous) => [chat, ...previous].slice(0, MAX_CHATS))
         setActiveId(chat.id)
       }
+      return picked.root
     } catch (err) {
       setNotice(errorText(err))
+      return null
     } finally { setFolderBusy(false) }
   }
 
@@ -1196,25 +1200,47 @@ export default function App() {
   /// Runs a prompt in one task, whether or not it is open. A tool that asked for
   /// another task switches to it and settles when the composer's own path has
   /// run, so the answer it returns is the real outcome rather than a guess.
-  const startIn = (chatId: string, text: string) => new Promise<boolean>((resolve) => {
-    if (live.current || crewRun.current || deferredSend.current || !chats.some(({ id }) => id === chatId)) {
+  /// Starts a prompt in a task from a remote caller (a harness tool or a phone).
+  /// A task bound to a folder that is not open, or given one (`folder`), opens
+  /// that folder first, so a phone can start work while NovaDesk shows another
+  /// folder or none.
+  const startIn = (chatId: string, text: string, folder?: string) => new Promise<boolean>((resolve) => {
+    const chat = chats.find(({ id }) => id === chatId)
+    if (live.current || crewRun.current || deferredSend.current || !chat) {
       resolve(false)
       return
     }
-    if (chatId === active.id) {
+    if (folder && !chat.workspace) {
+      setChats((previous) => previous.map((entry) => entry.id === chatId ? { ...entry, workspace: folder } : entry))
+    }
+    const root = chat.workspace ?? folder ?? workspace?.root ?? null
+    if (!root) {
+      resolve(false)
+      return
+    }
+    if (chatId === active.id && workspace?.root === root && (chat.workspace || !folder)) {
       resolve(submitRef.current(text))
       return
     }
-    deferredSend.current = { chatId, text, settle: resolve }
+    deferredSend.current = { chatId, text, settle: resolve, root }
     setActiveId(chatId)
+    if (workspace?.root !== root) {
+      void openFolder(root).then((opened) => {
+        // The folder change was refused (a busy editor, a running turn) or failed.
+        if (deferredSend.current?.chatId === chatId && opened !== root) {
+          deferredSend.current = null
+          resolve(false)
+        }
+      })
+    }
   })
 
   useEffect(() => {
     const request = deferredSend.current
-    if (!request) return
+    if (!request || request.chatId !== active.id || (request.root && workspace?.root !== request.root)) return
     deferredSend.current = null
-    request.settle(request.chatId === active.id && submitRef.current(request.text))
-  }, [active.id])
+    request.settle(submitRef.current(request.text))
+  }, [active.id, active.workspace, workspace?.root])
 
   /// The handler the tool bridge calls. Kept in a ref updated after every
   /// render so the listener registered once still answers from current state.
@@ -1247,6 +1273,8 @@ export default function App() {
         return null
       },
       start: startIn,
+      workspace: () => workspace?.root ?? null,
+      projects: () => preferences.projects.map(({ root, name }) => ({ root, name })),
     })
     toolHandler.current = async (name, args) => {
       if (name.startsWith('team_')) return teamTools({

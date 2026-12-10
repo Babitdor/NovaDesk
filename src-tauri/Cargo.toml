@@ -7,7 +7,7 @@ members = ["shim"]
 
 [package]
 name = "novacode-desktop"
-version = "0.17.2"
+version = "0.18.0"
 description = "Nova Desktop — a Tauri shell for a desktop coding agent"
 edition = "2021"
 # 1.90 is tauri-plugin-updater's floor: the crate uses APIs stabilized there.
@@ -74,6 +74,10 @@ ort = { version = "=2.0.0-rc.12", features = ["download-binaries"] }
 flate2 = "1"
 tar = "0.4"
 base64 = "0.22"
+# NovaConnect's Bots: the phone's voice notes (AAC in MP4) are decoded here to
+# be transcribed, and screen frames are shrunk to a JPEG that fits a relay frame.
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # On-device text-to-speech runs Piper's own prebuilt binary, downloaded next to
 # the voice the first time one is installed. Linking piper-rs instead would drag
 # in espeak-rs-sys, which needs libclang (bindgen) and CMake on every build
