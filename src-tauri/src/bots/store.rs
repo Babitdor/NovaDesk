@@ -51,7 +51,10 @@ pub struct Bot {
     pub kind: BotKind,
     pub members: Vec<String>,
     pub primary: bool,
+    /// A local voice id for read-aloud; None uses the owner's speech settings.
     pub voice: Option<String>,
+    /// 0.5 to 2; None uses the owner's speech settings.
+    pub voice_speed: Option<f32>,
     pub created_at: u64,
 }
 
@@ -103,6 +106,20 @@ pub struct Index {
     pub routines: Vec<Routine>,
     /// Composio tool slug (upper case) → mode.
     pub policies: BTreeMap<String, PolicyMode>,
+    pub tasks: Vec<Task>,
+}
+
+/// A piece of work a bot tracks for the owner (track_task, update_tracked_task).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Task {
+    pub id: String,
+    pub bot_id: String,
+    pub title: String,
+    /// working, needs_input or done.
+    pub state: String,
+    pub note: String,
+    pub updated_at: u64,
 }
 
 /// One line of a transcript. Agent output is stored as the same events the

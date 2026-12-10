@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use super::composio::{policy, Decision};
 use super::routines::{describe, next_after, parse_local, parse_time};
 use super::runner::{record, Trigger, MAX_DEPTH};
-use super::store::{now_ms, Bot, BotKind, Entry, PolicyMode, Routine, RoutineSpec};
+use super::store::{now_ms, Bot, BotKind, Entry, PolicyMode, Routine, RoutineSpec, Task};
 use super::BotsState;
 use crate::error::AppError;
 
@@ -24,6 +24,8 @@ pub const NAMES: &[&str] = &[
     "set_checkins",
     "stay_silent",
     "request_app_connection",
+    "track_task",
+    "update_tracked_task",
 ];
 
 fn text(arguments: &Value, key: &str, limit: usize) -> Result<String, AppError> {
@@ -306,6 +308,59 @@ pub async fn call(
             })?;
             super::runner::emit(bots, json!({ "roster": true }));
             Ok(json!({ "enabled": enabled, "times": times }))
+        }
+        "track_task" => {
+            let title = text(arguments, "title", 200)?;
+            let id = super::new_id();
+            bots.store().write(|index| {
+                index.tasks.push(Task {
+                    id: id.clone(),
+                    bot_id: bot.id.clone(),
+                    title,
+                    state: "working".into(),
+                    note: String::new(),
+                    updated_at: now_ms(),
+                });
+                // ponytail: keep the newest 200 per bot; a real archive if owners want history.
+                let mine = index.tasks.iter().filter(|t| t.bot_id == bot.id).count();
+                if mine > 200 {
+                    let oldest = index
+                        .tasks
+                        .iter()
+                        .position(|t| t.bot_id == bot.id && t.state == "done")
+                        .unwrap_or(0);
+                    index.tasks.remove(oldest);
+                }
+            })?;
+            super::runner::emit(bots, json!({ "roster": true }));
+            Ok(json!({ "task_id": id }))
+        }
+        "update_tracked_task" => {
+            let id = text(arguments, "task_id", 64)?;
+            let state = text(arguments, "state", 20)?;
+            if !matches!(state.as_str(), "working" | "needs_input" | "done") {
+                return Err(AppError::Tools(
+                    "state is working, needs_input or done".into(),
+                ));
+            }
+            let note = arguments["note"]
+                .as_str()
+                .map(|note| note.chars().take(500).collect::<String>());
+            let found = bots.store().write(|index| {
+                let task = index
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == id && t.bot_id == bot.id)?;
+                task.state = state;
+                if let Some(note) = note {
+                    task.note = note;
+                }
+                task.updated_at = now_ms();
+                Some(())
+            })?;
+            found.ok_or_else(|| AppError::Tools("No such task.".into()))?;
+            super::runner::emit(bots, json!({ "roster": true }));
+            Ok(json!("Updated."))
         }
         "stay_silent" => {
             bots.set_silent(turn);

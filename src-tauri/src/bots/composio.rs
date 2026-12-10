@@ -31,6 +31,7 @@ const SANDBOX: [&str; 2] = ["COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_T
 pub struct Composio {
     file: Mutex<Option<PathBuf>>,
     tools: Mutex<Option<(Instant, Vec<Value>)>>,
+    catalog: Mutex<Option<(Instant, Vec<Value>)>>,
 }
 
 fn failure(message: impl Into<String>) -> AppError {
@@ -201,6 +202,55 @@ impl Composio {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| failure("Composio did not return a connect link"))
+    }
+
+    /// Every Composio toolkit, most used first, cached for an hour (ported
+    /// from NovaBot's catalog): `[{ slug, name, description, categories, noAuth }]`.
+    pub async fn catalog(&self) -> Result<Vec<Value>, AppError> {
+        if let Some((at, apps)) = self.catalog.lock().expect("composio mutex").as_ref() {
+            if at.elapsed() < Duration::from_secs(3600) {
+                return Ok(apps.clone());
+            }
+        }
+        let mut apps = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..3 {
+            let page = self
+                .call(
+                    "GET",
+                    &format!(
+                        "/toolkits?sort_by=usage&limit=500{}",
+                        cursor
+                            .as_deref()
+                            .map(|c| format!("&cursor={c}"))
+                            .unwrap_or_default()
+                    ),
+                    None,
+                )
+                .await?;
+            for item in page["items"].as_array().into_iter().flatten() {
+                let categories: Vec<Value> = item["meta"]["categories"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["name"].as_str().or_else(|| c["id"].as_str()))
+                    .map(|c| json!(c))
+                    .collect();
+                apps.push(json!({
+                    "slug": item["slug"],
+                    "name": item["name"],
+                    "description": item["meta"]["description"].as_str().unwrap_or(""),
+                    "categories": categories,
+                    "noAuth": item["no_auth"].as_bool().unwrap_or(false),
+                }));
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        *self.catalog.lock().expect("composio mutex") = Some((Instant::now(), apps.clone()));
+        Ok(apps)
     }
 
     pub async fn toolkit(&self, slug: &str) -> Result<Value, AppError> {

@@ -273,13 +273,21 @@ function ComposioSettings() {
       .catch((error) => setStatus(errorText(error)))
   }
   return <Group title="Connected apps for Bots (Composio)">
-    <p>{configured ? 'A Composio API key is set. Bots can use the apps you connect.' : 'Add a Composio API key so Bots can use Gmail, Calendar, Slack, GitHub and more.'}</p>
-    <form className="settings-row-controls" onSubmit={(event) => { event.preventDefault(); if (key.trim()) save(key.trim()) }}>
-      <input type="password" value={key} autoComplete="off" placeholder="Composio API key" aria-label="Composio API key"
-        onChange={(event) => setKey(event.target.value)} />
-      <ActionButton icon="save" type="submit" disabled={!key.trim()}>Save</ActionButton>
-      {configured && <ActionButton icon="trash" type="button" onClick={() => save(null)}>Remove</ActionButton>}
+    <p className="settings-help">Bots use Gmail, Calendar, Slack, GitHub and many more apps through Composio.
+      Every app action asks you first unless you allow it. The key is checked with Composio before it is kept.</p>
+    <div className="settings-row">
+      <span><strong>API key</strong>
+        <small>{configured === null ? 'Checking…' : configured ? 'Set. Connect apps from a bot’s Apps tab.' : 'Not set. Bots work without it, minus connected apps.'}</small></span>
+      {configured && <ActionButton icon="trash" type="button" onClick={() => save(null)}>Remove key</ActionButton>}
+    </div>
+    <form className="settings-convert" aria-label="Composio API key" onSubmit={(event) => { event.preventDefault(); if (key.trim()) save(key.trim()) }}>
+      <label>{configured ? 'Replace the key' : 'Composio API key'}
+        <input type="password" value={key} autoComplete="off" placeholder="ak_…" onChange={(event) => setKey(event.target.value)} />
+      </label>
+      <div className="settings-action">
+        <ActionButton icon="save" type="submit" disabled={!key.trim() || status === 'Checking…'}>{status === 'Checking…' ? 'Checking…' : 'Save key'}</ActionButton>
+      </div>
     </form>
-    {status && <p role="status">{status}</p>}
+    {status && status !== 'Checking…' && <p className="settings-help settings-status" role="status">{status}</p>}
   </Group>
 }

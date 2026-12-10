@@ -1,23 +1,29 @@
 import { invoke } from '@tauri-apps/api/core'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 import {
-  botRows, describeSpec, fold, foldAll, listBots, onBotEvent, sendToBot,
-  type Bot, type Card, type PolicyMode, type Roster, type Routine, type RoutineSpec, type View,
+  botRows, botSpeech, describeSpec, fold, foldAll, listBots, onBotEvent, sendToBot,
+  type Bot, type Card, type Roster, type Routine, type RoutineSpec, type View,
 } from '../lib/bots'
 import type { AgentEvent } from '../lib/events'
 import { errorText } from '../lib/ipc'
 import { loadPreferences } from '../lib/settings'
-import { speakReply, stopSpeaking } from '../lib/speak'
+import { playbackSnapshot, speakReply, stopSpeaking, subscribePlayback } from '../lib/speak'
 import { MicRecorder, voiceTranscribe, voiceTranscribeService } from '../lib/voice'
 import { BOT_COLORS, BotAvatar, PICKER_SHAPES } from './BotAvatar'
+import { AppsTab, MembersCard, MemoryTab, SkillsTab, TasksTab, VoiceCard } from './BotPanels'
+import { ScreenTab } from './BotScreen'
 import { ChatLog } from './ChatLog'
+import { ActionButton, Group, Toggle } from './SettingsRows'
 import { Interrupt as InterruptCard } from './Interrupt'
 import { RailMode } from './RailMode'
 import { Sky } from './Sky'
 
-type Tab = 'Screen' | 'Routines' | 'Library' | 'Memory' | 'Apps' | 'Profile'
-const TABS: Tab[] = ['Screen', 'Routines', 'Library', 'Memory', 'Apps', 'Profile']
+type Tab = 'Screen' | 'Work' | 'Files' | 'Apps' | 'Profile'
+const TABS: Tab[] = ['Screen', 'Work', 'Files', 'Apps', 'Profile']
+/// Work and Files hold more than one view; the switch sits in the pane's own header.
+const SUBS = { Work: ['Tasks', 'Routines'], Files: ['Library', 'Skills', 'Memory'] } as const
+type Sub = (typeof SUBS)[keyof typeof SUBS][number]
 type Interrupt = Extract<AgentEvent, { type: 'approvalRequired' }>
 const EMPTY: View = { items: [], cards: [] }
 
@@ -33,9 +39,12 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
   const [interrupts, setInterrupts] = useState<Interrupt[]>([])
   const [replying, setReplying] = useState(false)
   const [tab, setTab] = useState<Tab>('Screen')
+  const [sub, setSub] = useState<Record<'Work' | 'Files', Sub>>({ Work: 'Tasks', Files: 'Library' })
   const [notice, setNotice] = useState('')
   const [call, setCall] = useState(false)
   const selectedRef = useRef(selected)
+  const rosterRef = useRef(roster)
+  useEffect(() => { rosterRef.current = roster }, [roster])
   const callRef = useRef(call)
   useEffect(() => {
     selectedRef.current = selected
@@ -75,7 +84,9 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
       // Rust stores the lasting events itself; the page folds every live one.
       setView((current) => fold(current, { kind: 'event', turn: payload.turnId, event }))
       if (event.type === 'messageFinal' && callRef.current && event.text.trim()) {
-        void speakReply(event.text, { ...loadPreferences(), speak: true })
+        const speaker = rosterRef.current?.bots.find((candidate) => candidate.id === payload.botId)
+        void speakReply(event.text, { ...botSpeech(speaker, loadPreferences()), speak: true })
+          .then((error) => { if (error) setNotice(`Could not read the reply aloud: ${error}`) })
       }
     })
     return () => { void unlisten.then((stop) => stop()) }
@@ -113,7 +124,8 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
             </header>
             <ChatLog key={`${bot.id}-${bot.generation}`} items={view.items} busy={running}
               markdown={preferences.markdown} backend={bot.name} workspaceReady
-              compact={preferences.compactConversation} expandTools={preferences.expandToolActivity} onFork={() => {}} />
+              compact={preferences.compactConversation} expandTools={preferences.expandToolActivity}
+              voiceFor={(author) => botSpeech(roster?.bots.find((b) => b.kind === 'agent' && b.name === author) ?? bot, loadPreferences())} />
             {interrupts[0] && <InterruptCard key={interrupts[0].interruptId} request={interrupts[0]} pending={replying}
               onReply={(reply) => {
                 const answered = interrupts[0].interruptId
@@ -128,9 +140,11 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
             {notice && <div className="notice" role="status">
               <span>{notice}</span><button type="button" className="ghost" onClick={() => setNotice('')} aria-label="Dismiss notice">×</button>
             </div>}
-            <BotComposer bot={bot} running={running} call={call} onError={setNotice}
-              onCall={() => { if (call) stopSpeaking(); setCall(!call) }}
-              onSend={(text, voice) => void act(sendToBot(bot.id, text, voice))}
+            {call && bot.kind === 'agent' && <CallBar key={bot.id} bot={bot} running={running} onError={setNotice}
+              onSend={(text) => void act(sendToBot(bot.id, text, true))} onEnd={() => setCall(false)} />}
+            <BotComposer bot={bot} running={running} call={call}
+              onCall={() => setCall(!call)}
+              onSend={(text) => void act(sendToBot(bot.id, text))}
               onStop={() => void act(invoke('bot_cancel', { id: bot.id }))} />
           </>
         ) : (
@@ -158,11 +172,28 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
             </div>
           )}
           <div className="pane bots-pane">
-            {(bot.kind === 'room' || tab === 'Profile') && <ProfileTab bot={bot} roster={roster} onEdit={() => setEditing(bot)} />}
-            {bot.kind === 'agent' && tab === 'Screen' && <ScreenTab key={bot.id} bot={bot} onError={setNotice} />}
-            {bot.kind === 'agent' && tab === 'Routines' && <RoutinesTab bot={bot} routines={roster.routines.filter((r) => r.botId === bot.id)} onError={setNotice} />}
-            {bot.kind === 'agent' && tab === 'Library' && <LibraryTab key={bot.id} bot={bot} onError={setNotice} />}
-            {bot.kind === 'agent' && tab === 'Memory' && <MemoryTab key={bot.id} bot={bot} onError={setNotice} />}
+            {(bot.kind === 'room' || tab === 'Profile') && <ProfileTab bot={bot} roster={roster} onEdit={() => setEditing(bot)} onError={setNotice} />}
+            {bot.kind === 'agent' && tab === 'Screen' && <ScreenTab key={bot.id} bot={bot} />}
+            {bot.kind === 'agent' && (tab === 'Work' || tab === 'Files') && (() => {
+              const group = tab
+              const view = sub[group]
+              const waiting = roster.tasks.filter((t) => t.botId === bot.id && t.state === 'needs_input').length
+              const head = (
+                <span className="bots-seg" role="tablist" aria-label={group}>
+                  {SUBS[group].map((name) => (
+                    <button key={name} type="button" role="tab" aria-selected={view === name}
+                      onClick={() => setSub({ ...sub, [group]: name })}>
+                      {name}{name === 'Tasks' && waiting > 0 && <span className="bots-badge">{waiting}</span>}
+                    </button>
+                  ))}
+                </span>
+              )
+              if (view === 'Tasks') return <TasksTab bot={bot} head={head} tasks={roster.tasks.filter((t) => t.botId === bot.id)} />
+              if (view === 'Routines') return <RoutinesTab bot={bot} head={head} routines={roster.routines.filter((r) => r.botId === bot.id)} onError={setNotice} />
+              if (view === 'Library') return <LibraryTab key={bot.id} bot={bot} head={head} onError={setNotice} />
+              if (view === 'Skills') return <SkillsTab key={bot.id} bot={bot} head={head} onError={setNotice} />
+              return <MemoryTab key={bot.id} bot={bot} head={head} onError={setNotice} />
+            })()}
             {bot.kind === 'agent' && tab === 'Apps' && <AppsTab roster={roster} onError={setNotice} onSettings={onSettings} />}
           </div>
         </section>
@@ -178,8 +209,19 @@ function BotsRail({ roster, selected, onSelect, onClose, onSettings, onNew, onEd
   const [filter, setFilter] = useState('')
   const [menuId, setMenuId] = useState<string | null>(null)
   const [armedId, setArmedId] = useState<string | null>(null)
+  const [hits, setHits] = useState<{ botId: string; snippet: string; at: number }[]>([])
   const needle = filter.trim().toLowerCase()
-  const shown = (roster?.bots ?? []).filter((bot) => !needle || bot.name.toLowerCase().includes(needle))
+  const shown = (roster?.bots ?? []).filter((bot) => !needle
+    || `${bot.name} ${bot.label} ${bot.description}`.toLowerCase().includes(needle))
+  // Messages too, once there is something to look for.
+  useEffect(() => {
+    if (needle.length < 2) return
+    const timer = window.setTimeout(() => {
+      invoke<typeof hits>('bots_search', { query: needle }).then(setHits).catch(() => setHits([]))
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [needle])
+  const waiting = (id: string) => roster?.tasks.filter((task) => task.botId === id && task.state === 'needs_input').length ?? 0
   const agents = shown.filter((bot) => bot.kind === 'agent')
   const groups = shown.filter((bot) => bot.kind === 'room')
   const close = () => { setMenuId(null); setArmedId(null) }
@@ -191,6 +233,7 @@ function BotsRail({ roster, selected, onSelect, onClose, onSettings, onNew, onEd
         <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={16} />
         <span className="chat-title">{bot.name}{bot.primary ? ' ★' : ''}</span>
         <span className="chat-stamp">{roster?.running.includes(bot.id) ? 'working' : bot.label}</span>
+        {waiting(bot.id) > 0 && <span className="bots-badge" title={`${waiting(bot.id)} waiting on you`}>{waiting(bot.id)}</span>}
       </button>
       <button type="button" className="chat-more" aria-label={`Actions for ${bot.name}`} aria-expanded={menuId === bot.id}
         onClick={() => { if (menuId === bot.id) close(); else { setMenuId(bot.id); setArmedId(null) } }}>⋯</button>
@@ -217,7 +260,7 @@ function BotsRail({ roster, selected, onSelect, onClose, onSettings, onNew, onEd
       </div>
       <RailMode mode="bots" onChange={onClose} />
       <button type="button" className="new-task" onClick={() => onNew('agent')}>+ New bot</button>
-      <input className="rail-filter" value={filter} placeholder="Filter bots" aria-label="Filter bots"
+      <input className="rail-filter" type="search" value={filter} placeholder="Search bots and chats" aria-label="Search bots and chats"
         onChange={(event) => setFilter(event.target.value)} />
       <div className="rail-list">
         {agents.map(row)}
@@ -230,6 +273,16 @@ function BotsRail({ roster, selected, onSelect, onClose, onSettings, onNew, onEd
           </div>
         )}
         {groups.map(row)}
+        {needle.length >= 2 && hits.length > 0 && <div className="rail-section"><span>Messages</span></div>}
+        {needle.length >= 2 && hits.map((hit, index) => {
+          const owner = roster?.bots.find((bot) => bot.id === hit.botId)
+          return owner && (
+            <button key={index} type="button" className="chat-row bots-hit" onClick={() => onSelect(hit.botId)}>
+              <BotAvatar shape={owner.avatarShape} color={owner.avatarColor} size={14} />
+              <span className="bots-hit-text"><strong>{owner.name}</strong><span>{hit.snippet}</span></span>
+            </button>
+          )
+        })}
       </div>
       <div className="rail-foot">
         <span className="root">{roster?.composio ? 'Connected apps on' : 'Connected apps off'}</span>
@@ -281,44 +334,16 @@ function CardStrip({ card, bot, onError, onAnswer }: { card: Card; bot: Bot; onE
 }
 
 /// The task composer's shape (.composer, .composer-meta, .composer-tags), with
-/// a call toggle where dictation sits. On a call, Talk records a voice
-/// message and replies are read aloud.
-function BotComposer({ bot, running, call, onCall, onSend, onStop, onError }: {
+/// a call toggle where dictation sits.
+function BotComposer({ bot, running, call, onCall, onSend, onStop }: {
   bot: Bot; running: boolean; call: boolean; onCall: () => void
-  onSend: (text: string, voice: boolean) => void; onStop: () => void; onError: (text: string) => void
+  onSend: (text: string) => void; onStop: () => void
 }) {
   const [draft, setDraft] = useState('')
-  const mic = useRef<MicRecorder | null>(null)
-  const [voice, setVoice] = useState<'idle' | 'recording' | 'transcribing'>('idle')
-  useEffect(() => () => { void mic.current?.stop().catch(() => {}) }, [])
   const submit = () => {
     if (!draft.trim()) return
-    onSend(draft.trim(), false)
+    onSend(draft.trim())
     setDraft('')
-  }
-  const talk = async () => {
-    const settings = loadPreferences().voice
-    try {
-      if (voice === 'idle') {
-        if (settings.destination === 'off') return onError('Set up speech-to-text in Settings, Voice, to talk to a bot.')
-        stopSpeaking()
-        await (mic.current ??= new MicRecorder()).start(settings.microphone, () => {})
-        return setVoice('recording')
-      }
-      if (voice !== 'recording' || !mic.current) return
-      const recording = await mic.current.stop()
-      setVoice('transcribing')
-      const language = settings.language === 'all' ? undefined : settings.language
-      const audio = { language, samples: recording.samples, sampleRate: recording.sampleRate, channels: recording.channels }
-      const profile = settings.profiles.find((entry) => entry.id === settings.profileId)
-      const result = settings.destination === 'service' && profile
-        ? await voiceTranscribeService({ profile, ...audio })
-        : await voiceTranscribe({ modelId: settings.model, ...audio })
-      if (result.text.trim()) onSend(result.text.trim(), true)
-    } catch (error) {
-      onError(errorText(error))
-    }
-    setVoice('idle')
   }
   return (
     <div className="composer">
@@ -330,13 +355,7 @@ function BotComposer({ bot, running, call, onCall, onSend, onStop, onError }: {
         <span className="composer-tags">
           {bot.kind === 'agent' && (
             <button type="button" className="ghost voice-trigger" aria-pressed={call} data-state={call ? 'recording' : 'idle'} onClick={onCall}>
-              <span className="voice-dot" aria-hidden="true" />{call ? 'End call' : 'Call'}
-            </button>
-          )}
-          {call && (
-            <button type="button" className="ghost voice-trigger" data-state={voice} aria-pressed={voice === 'recording'}
-              disabled={voice === 'transcribing'} onClick={() => void talk()}>
-              {voice === 'recording' ? 'Send voice' : voice === 'transcribing' ? 'Transcribing' : 'Talk'}
+              <span className="voice-dot" aria-hidden="true" />{call ? 'On a call' : 'Call'}
             </button>
           )}
           <span className="composer-workspace" title="Model">{bot.model ?? 'Nova default'}</span>
@@ -345,6 +364,89 @@ function BotComposer({ bot, running, call, onCall, onSend, onStop, onError }: {
           ? <button type="button" className="stop" onClick={onStop}>Stop</button>
           : <button type="button" className="send" onClick={submit} disabled={!draft.trim()}>Send</button>}
       </div>
+    </div>
+  )
+}
+
+/// A voice call: Talk records one turn (sent by Send, or after 30 seconds),
+/// the bot answers briefly, and the answer is read aloud in its voice. Ending
+/// the call (or leaving the bot) drops the microphone and the audio.
+function CallBar({ bot, running, onSend, onEnd, onError }: {
+  bot: Bot; running: boolean; onSend: (text: string) => void; onEnd: () => void; onError: (text: string) => void
+}) {
+  const mic = useRef<MicRecorder | null>(null)
+  const limit = useRef<number | null>(null)
+  const [voice, setVoice] = useState<'idle' | 'opening' | 'recording' | 'transcribing'>('idle')
+  const voiceRef = useRef(voice)
+  const [started] = useState(() => Date.now())
+  const [now, setNow] = useState(started)
+  const playback = useSyncExternalStore(subscribePlayback, playbackSnapshot)
+  const off = loadPreferences().voice.destination === 'off'
+  useEffect(() => { voiceRef.current = voice }, [voice])
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => {
+      window.clearInterval(tick)
+      if (limit.current !== null) window.clearTimeout(limit.current)
+      mic.current?.cancel()
+      stopSpeaking()
+    }
+  }, [])
+  const talk = async () => {
+    const settings = loadPreferences().voice
+    try {
+      if (voiceRef.current === 'idle') {
+        stopSpeaking()
+        voiceRef.current = 'opening'
+        setVoice('opening')
+        await (mic.current ??= new MicRecorder()).start(settings.microphone)
+        voiceRef.current = 'recording'
+        setVoice('recording')
+        limit.current = window.setTimeout(() => void talk(), 30_000)
+        return
+      }
+      if (voiceRef.current !== 'recording' || !mic.current) return
+      if (limit.current !== null) window.clearTimeout(limit.current)
+      limit.current = null
+      voiceRef.current = 'transcribing'
+      setVoice('transcribing')
+      const recording = await mic.current.stop()
+      if (recording.duration < 0.4 || recording.peak < 0.01) throw new Error('Nothing was heard. Check the microphone in Settings, Voice.')
+      const language = settings.language === 'all' ? undefined : settings.language
+      const audio = { language, samples: recording.samples, sampleRate: recording.sampleRate, channels: recording.channels }
+      const profile = settings.profiles.find((entry) => entry.id === settings.profileId)
+      const result = settings.destination === 'service' && profile
+        ? await voiceTranscribeService({ profile, ...audio })
+        : await voiceTranscribe({ modelId: settings.model, ...audio })
+      if (result.text.trim()) onSend(result.text.trim())
+      else onError('Nothing was heard. Try again a little closer to the microphone.')
+    } catch (error) {
+      mic.current?.cancel()
+      onError(errorText(error))
+    }
+    voiceRef.current = 'idle'
+    setVoice('idle')
+  }
+  const speaking = playback.status === 'playing' || playback.status === 'loading'
+  const status = off ? 'Speech-to-text is off. Turn it on in Settings, Voice.'
+    : voice === 'opening' ? 'Opening the microphone… allow it if Windows asks.'
+    : voice === 'recording' ? 'Listening. Select Send when you are done.'
+    : voice === 'transcribing' ? 'Transcribing…'
+    : running ? 'Thinking…'
+    : speaking ? 'Speaking'
+    : 'Select Talk, then speak.'
+  const seconds = Math.floor((now - started) / 1000)
+  return (
+    <div className="bots-call" role="region" aria-label={`Call with ${bot.name}`} data-state={voice === 'idle' ? (speaking ? 'speaking' : running ? 'thinking' : 'idle') : voice}>
+      <span className="bots-call-avatar"><BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={32} /></span>
+      <span className="bots-call-info">
+        <strong>{bot.name} <small>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</small></strong>
+        <span aria-live="polite">{status}</span>
+      </span>
+      {speaking && <button type="button" className="ghost" onClick={stopSpeaking}>Skip</button>}
+      <button type="button" className="primary" disabled={off || voice === 'opening' || voice === 'transcribing' || (running && voice === 'idle')}
+        aria-pressed={voice === 'recording'} onClick={() => void talk()}>{voice === 'recording' ? 'Send' : 'Talk'}</button>
+      <button type="button" className="ghost bots-call-end" onClick={onEnd}>End call</button>
     </div>
   )
 }
@@ -362,184 +464,95 @@ function BotEditor({ draft, agents, onCancel, onSaved, onError }: {
       model: bot.model ?? null, primary: bot.primary ?? false, voice: bot.voice ?? null, members: bot.members ?? [], room,
     },
   }).then(onSaved).catch((error) => onError(errorText(error)))
+  const title = bot.id ? `Edit ${draft.name}` : room ? 'New group' : 'New bot'
+  // These go into the bot's fixed instructions, so Nova restarts to take them in.
+  const restarts = Boolean(bot.id) && !room && (['name', 'label', 'description', 'instructions', 'model'] as const)
+    .some((key) => (bot[key] ?? '') !== (draft[key] ?? '')) || Boolean(bot.id && !room && Boolean(bot.primary) !== Boolean(draft.primary))
   return (
-    <form className="bots-editor" onSubmit={(event) => { event.preventDefault(); void save() }}>
-      <header className="pane-head">
-        <span>{bot.id ? `Edit ${draft.name}` : room ? 'New group' : 'New bot'}</span>
-        <BotAvatar shape={bot.avatarShape ?? 'blob'} color={bot.avatarColor ?? 'blue'} size={22} />
-      </header>
-      <div className="bots-fields">
-        <label><span>Name</span><input value={bot.name ?? ''} maxLength={40} required onChange={(e) => set({ name: e.target.value })} /></label>
+    <form className="bots-editor settings-form" aria-label={title} onSubmit={(event) => { event.preventDefault(); void save() }}>
+      <div className="settings-content">
+        <header className="settings-heading bots-editor-head">
+          {!room && <BotAvatar shape={bot.avatarShape ?? 'blob'} color={bot.avatarColor ?? 'blue'} size={52} />}
+          <h1>{title}</h1>
+        </header>
+        <Group title={room ? 'Group' : 'Identity'}>
+          <div className="settings-convert">
+            <label>Name<input value={bot.name ?? ''} maxLength={40} required onChange={(e) => set({ name: e.target.value })} /></label>
+            {!room && <>
+              <label>Role<input value={bot.label ?? ''} placeholder="Researcher, inbox manager…" onChange={(e) => set({ label: e.target.value })} /></label>
+              <label>About<textarea value={bot.description ?? ''} rows={2} placeholder="One line the team sees" onChange={(e) => set({ description: e.target.value })} /></label>
+            </>}
+          </div>
+        </Group>
         {room ? (
-          <fieldset><legend>Members</legend>
+          <Group title="Members">
+            {agents.length === 0 && <p className="settings-help">Make a bot first; a group needs at least two.</p>}
             {agents.map((agent) => (
-              <label key={agent.id} className="bots-check"><input type="checkbox" checked={bot.members?.includes(agent.id) ?? false}
-                onChange={(e) => set({ members: e.target.checked ? [...(bot.members ?? []), agent.id] : (bot.members ?? []).filter((id) => id !== agent.id) })} />
-                {agent.name}</label>
+              <Toggle key={agent.id} title={agent.name} detail={agent.label || undefined} checked={bot.members?.includes(agent.id) ?? false}
+                onChange={(on) => set({ members: on ? [...(bot.members ?? []), agent.id] : (bot.members ?? []).filter((id) => id !== agent.id) })} />
             ))}
-          </fieldset>
+          </Group>
         ) : (
           <>
-            <label><span>Role</span><input value={bot.label ?? ''} placeholder="Researcher, inbox manager…" onChange={(e) => set({ label: e.target.value })} /></label>
-            <label><span>About</span><textarea value={bot.description ?? ''} rows={2} onChange={(e) => set({ description: e.target.value })} /></label>
-            <label><span>Instructions</span><textarea value={bot.instructions ?? ''} rows={6} onChange={(e) => set({ instructions: e.target.value })} /></label>
-            <label><span>Model</span><input value={bot.model ?? ''} placeholder="Nova default (provider:model)" onChange={(e) => set({ model: e.target.value })} /></label>
-            <label className="bots-check"><input type="checkbox" checked={bot.primary ?? false} onChange={(e) => set({ primary: e.target.checked })} />Main point of contact</label>
-            <span className="bots-label">Shape</span>
-            <div className="bots-swatches" role="radiogroup" aria-label="Shape">
-              {PICKER_SHAPES.map((shape) => (
-                <button key={shape} type="button" role="radio" aria-checked={bot.avatarShape === shape} title={shape} aria-label={shape} onClick={() => set({ avatarShape: shape })}>
-                  <BotAvatar shape={shape} color={bot.avatarColor ?? 'blue'} size={26} />
-                </button>
-              ))}
-            </div>
-            <span className="bots-label">Color</span>
-            <div className="bots-swatches" role="radiogroup" aria-label="Color">
-              {Object.entries(BOT_COLORS).map(([name, fill]) => (
-                <button key={name} type="button" role="radio" className="bots-color" aria-label={name} title={name}
-                  aria-checked={bot.avatarColor === name} style={{ background: fill }} onClick={() => set({ avatarColor: name })} />
-              ))}
-            </div>
+            <Group title="Behaviour">
+              <div className="settings-convert">
+                <label>Instructions<textarea value={bot.instructions ?? ''} rows={7}
+                  placeholder="How this bot works, what it cares about, what to avoid." onChange={(e) => set({ instructions: e.target.value })} /></label>
+                <label>Model<input value={bot.model ?? ''} placeholder="Nova default (provider:model)" onChange={(e) => set({ model: e.target.value })} /></label>
+              </div>
+              <Toggle title="Main point of contact" detail="Coordinates the other bots, and the team sees it as your main contact."
+                checked={bot.primary ?? false} onChange={(primary) => set({ primary })} />
+            </Group>
+            <Group title="Look">
+              <div className="settings-convert">
+                <span className="bots-label">Shape</span>
+                <div className="bots-swatches" role="radiogroup" aria-label="Shape">
+                  {PICKER_SHAPES.map((shape) => (
+                    <button key={shape} type="button" role="radio" aria-checked={bot.avatarShape === shape} title={shape} aria-label={shape} onClick={() => set({ avatarShape: shape })}>
+                      <BotAvatar shape={shape} color={bot.avatarColor ?? 'blue'} size={26} />
+                    </button>
+                  ))}
+                </div>
+                <span className="bots-label">Color</span>
+                <div className="bots-swatches" role="radiogroup" aria-label="Color">
+                  {Object.entries(BOT_COLORS).map(([name, fill]) => (
+                    <button key={name} type="button" role="radio" className="bots-color" aria-label={name} title={name}
+                      aria-checked={bot.avatarColor === name} style={{ background: fill }} onClick={() => set({ avatarColor: name })} />
+                  ))}
+                </div>
+              </div>
+            </Group>
           </>
         )}
-        <div className="approval-actions">
-          <button type="submit" className="primary">Save</button>
-          <button type="button" onClick={onCancel}>Cancel</button>
+        {restarts && <p className="settings-help bots-editor-note" role="status">Saving restarts {draft.name}'s Nova process. If its computer is running, it is replaced by a new one and files on it are lost.</p>}
+        <div className="settings-action bots-editor-actions">
+          <ActionButton icon="save" type="submit" disabled={!bot.name?.trim()}>{bot.id ? 'Save changes' : room ? 'Create group' : 'Create bot'}</ActionButton>
+          <ActionButton icon="close" onClick={onCancel}>Cancel</ActionButton>
         </div>
       </div>
     </form>
   )
 }
 
-function ProfileTab({ bot, roster, onEdit }: { bot: Bot; roster: Roster; onEdit: () => void }) {
+function ProfileTab({ bot, roster, onEdit, onError }: { bot: Bot; roster: Roster; onEdit: () => void; onError: (text: string) => void }) {
   return (
     <>
       <header className="pane-head"><span>{bot.kind === 'room' ? 'Group' : 'Profile'}</span>
         <button type="button" className="ghost" onClick={onEdit}>Edit</button></header>
       <dl className="bots-facts">
         {bot.description && <><dt>About</dt><dd>{bot.description}</dd></>}
-        {bot.kind === 'room' && <><dt>Members</dt><dd>{bot.members.map((id) => roster.bots.find((b) => b.id === id)?.name ?? '?').join(', ')}</dd></>}
         {bot.kind === 'agent' && <><dt>Model</dt><dd>{bot.model ?? 'Nova default'}</dd></>}
         {bot.instructions && <><dt>Instructions</dt><dd>{bot.instructions}</dd></>}
         <dt>Created</dt><dd>{new Date(bot.createdAt).toLocaleDateString()}</dd>
       </dl>
-    </>
-  )
-}
-
-type ScreenStatus = { phase?: string; stage?: string; error?: string; manual?: boolean; paused?: boolean }
-
-/// The bot's Linux desktop, live. Rust reads frames from Nova's loopback
-/// preview; taking control pauses the bot's own input until it is returned.
-function ScreenTab({ bot, onError }: { bot: Bot; onError: (text: string) => void }) {
-  const [status, setStatus] = useState<ScreenStatus | null>(null)
-  const [frame, setFrame] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [text, setText] = useState('')
-  const image = useRef<HTMLImageElement>(null)
-
-  useEffect(() => {
-    let live = true
-    let picture: string | null = null
-    let timer = 0
-    const tick = async () => {
-      try {
-        if (!document.hidden) {
-          const next = await invoke<ScreenStatus>('bot_screen', { id: bot.id, action: 'status' })
-          if (!live) return
-          setStatus(next)
-          if (next.phase === 'ready') {
-            const bytes = await invoke<ArrayBuffer>('bot_screen_frame', { id: bot.id })
-            if (!live) return
-            const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
-            setFrame(url)
-            if (picture) URL.revokeObjectURL(picture)
-            picture = url
-          }
-        }
-      } catch (error) {
-        if (live) setStatus({ phase: 'offline', error: errorText(error) })
-      }
-      if (live) timer = window.setTimeout(() => void tick(), 1000)
-    }
-    void tick()
-    return () => { live = false; window.clearTimeout(timer); if (picture) URL.revokeObjectURL(picture) }
-  }, [bot.id])
-
-  const run = async (action: string, input?: object) => {
-    setBusy(true)
-    try {
-      if (action === 'reset') await invoke('bot_computer', { id: bot.id, action: 'delete' })
-      const next = action === 'start' || action === 'reset'
-        ? await invoke<ScreenStatus>('bot_computer', { id: bot.id, action: 'start' })
-        : await invoke<ScreenStatus>('bot_screen', { id: bot.id, action, input })
-      setStatus(next)
-    } catch (error) {
-      onError(errorText(error))
-    }
-    setBusy(false)
-  }
-  const manual = Boolean(status?.manual)
-  const ready = status?.phase === 'ready'
-  const point = (event: React.MouseEvent<HTMLImageElement>) => {
-    const img = image.current
-    if (!manual || !img) return
-    const box = img.getBoundingClientRect()
-    void run('manual_action', {
-      action: 'click', frame_width: img.naturalWidth, frame_height: img.naturalHeight,
-      x: Math.min(img.naturalWidth - 1, Math.floor((event.clientX - box.left) * img.naturalWidth / box.width)),
-      y: Math.min(img.naturalHeight - 1, Math.floor((event.clientY - box.top) * img.naturalHeight / box.height)),
-    })
-  }
-
-  return (
-    <>
-      <header className="pane-head">
-        <span>{manual ? 'You have control' : status?.phase ? `Computer · ${status.phase}` : 'Computer'}</span>
-        <span className="bots-actions">
-          {(!status || ['stopped', 'suspended', 'error', 'offline', undefined].includes(status.phase)) && (
-            <button type="button" className="ghost" disabled={busy} onClick={() => void run('start')}>Start</button>
-          )}
-          {status?.phase === 'error' && (
-            <button type="button" className="ghost" disabled={busy}
-              onClick={() => { if (confirm(`Reset ${bot.name}'s computer? This deletes it and its files, then makes a new one.`)) void run('reset') }}>Reset</button>
-          )}
-          {ready && !manual && <button type="button" className="ghost" disabled={busy} onClick={() => void run('takeover')}>Take control</button>}
-          {ready && manual && <button type="button" className="ghost" disabled={busy} onClick={() => void run('return_control')}>Return control</button>}
-          {ready && !manual && (status?.paused
-            ? <button type="button" className="ghost" disabled={busy} onClick={() => void run('resume')}>Resume</button>
-            : <button type="button" className="ghost" disabled={busy} onClick={() => void run('pause')}>Pause</button>)}
-          {ready && <button type="button" className="ghost" disabled={busy} onClick={() => void run('stop')}>Stop</button>}
-        </span>
-      </header>
-      {ready && status?.stage?.startsWith('A new computer') && <p className="hint">{status.stage}.</p>}
-      <div className={manual ? 'bots-screen is-manual' : 'bots-screen'}>
-        {ready && frame
-          ? <img ref={image} src={frame} alt={`${bot.name}'s screen`} onClick={point}
-              onWheel={(event) => { if (manual) void run('manual_action', { action: 'scroll', dy: Math.sign(event.deltaY) * 3 }) }} />
-          : <p className="hint">{status?.error || (status?.phase === 'starting'
-              ? `${status.stage || 'Preparing the Linux computer'}. The first start can take a few minutes.`
-              : status?.phase === 'suspended' ? 'Suspended. Start it, or send a task to wake it.'
-              : `${bot.name}'s Linux computer is off. Start it here; after that, ${bot.name} wakes it when needed.`)}</p>}
+      <div className="bots-scroll">
+        {bot.kind === 'room' ? <MembersCard group={bot} roster={roster} onError={onError} /> : <VoiceCard key={bot.id} bot={bot} onError={onError} />}
       </div>
-      {manual && (
-        <form className="bots-type" onSubmit={(event) => {
-          event.preventDefault()
-          if (!text) return
-          const keys = text.startsWith('key:') ? text.slice(4).split(',').map((key) => key.trim()).filter(Boolean) : null
-          void run('manual_action', keys ? { action: 'key', keys } : { action: 'type', text })
-          setText('')
-        }}>
-          <input className="rail-filter" value={text} placeholder="Type text · key:ctrl+l for keys" aria-label="Type on the bot's computer"
-            onChange={(event) => setText(event.target.value)} />
-          <button type="submit" disabled={busy || !text}>Send</button>
-        </form>
-      )}
     </>
   )
 }
 
-function RoutinesTab({ bot, routines, onError }: { bot: Bot; routines: Routine[]; onError: (text: string) => void }) {
+function RoutinesTab({ bot, routines, onError, head }: { bot: Bot; routines: Routine[]; onError: (text: string) => void; head?: ReactNode }) {
   const [draft, setDraft] = useState<{ name: string; prompt: string; kind: RoutineSpec['kind']; time: string; minutes: number; at: string; weekdays: boolean } | null>(null)
   const act = (work: Promise<unknown>) => work.catch((error) => onError(errorText(error)))
   const save = () => {
@@ -551,7 +564,7 @@ function RoutinesTab({ bot, routines, onError }: { bot: Bot; routines: Routine[]
   }
   return (
     <>
-      <header className="pane-head"><span>Routines · {routines.length}</span>
+      <header className="pane-head">{head ?? <span>Routines</span>}
         {!draft && <button type="button" className="ghost" onClick={() => setDraft({ name: '', prompt: '', kind: 'daily', time: '09:00', minutes: 60, at: '', weekdays: false })}>+ Add</button>}
       </header>
       <div className="bots-scroll">
@@ -590,14 +603,14 @@ function RoutinesTab({ bot, routines, onError }: { bot: Bot; routines: Routine[]
   )
 }
 
-function LibraryTab({ bot, onError }: { bot: Bot; onError: (text: string) => void }) {
+function LibraryTab({ bot, onError, head }: { bot: Bot; onError: (text: string) => void; head?: ReactNode }) {
   const [files, setFiles] = useState<{ name: string; size: number; modified: number }[]>([])
   const load = () => invoke<typeof files>('bot_library', { id: bot.id }).then(setFiles).catch((error) => onError(errorText(error)))
   useEffect(() => { void load() }, [])
   const act = (work: Promise<unknown>) => work.catch((error) => onError(errorText(error)))
   return (
     <>
-      <header className="pane-head"><span>Library · {files.length}</span>
+      <header className="pane-head">{head ?? <span>Library</span>}
         <span className="bots-actions">
           <button type="button" className="ghost" onClick={() => void load()}>Refresh</button>
           <button type="button" className="ghost" onClick={() => void act(invoke('bot_library_open', { id: bot.id, name: null }))}>Open folder</button>
@@ -621,64 +634,3 @@ function LibraryTab({ bot, onError }: { bot: Bot; onError: (text: string) => voi
   )
 }
 
-function MemoryTab({ bot, onError }: { bot: Bot; onError: (text: string) => void }) {
-  const [files, setFiles] = useState<{ name: string; text: string }[] | null>(null)
-  useEffect(() => { invoke<{ name: string; text: string }[]>('bot_memory', { id: bot.id }).then(setFiles).catch((error) => onError(errorText(error))) }, [])
-  return (
-    <>
-      <header className="pane-head"><span>Memory · {files?.length ?? 0}</span></header>
-      <div className="bots-scroll">
-        {files?.map((file) => <details key={file.name} className="bots-item"><summary>{file.name}</summary><pre>{file.text}</pre></details>)}
-        {files && !files.length && <p className="hint">{bot.name} has not saved any memories yet.</p>}
-      </div>
-    </>
-  )
-}
-
-const MODES: [PolicyMode | '', string][] = [['', 'Ask'], ['always_allow', 'Always allow'], ['blocked', 'Block']]
-
-function AppsTab({ roster, onError, onSettings }: { roster: Roster; onError: (text: string) => void; onSettings: () => void }) {
-  const [connections, setConnections] = useState<{ id: string; toolkit: string; status: string }[]>([])
-  const [toolkit, setToolkit] = useState('')
-  const load = () => invoke<{ connections: typeof connections }>('composio_status')
-    .then((status) => setConnections(status.connections)).catch((error) => onError(errorText(error)))
-  useEffect(() => { if (roster.composio) void load() }, [roster.composio])
-  const act = (work: Promise<unknown>) => work.catch((error) => onError(errorText(error)))
-  if (!roster.composio) return (
-    <>
-      <header className="pane-head"><span>Connected apps</span></header>
-      <p className="hint">Bots use Gmail, Calendar, Slack, GitHub and more through Composio. Add an API key to turn this on.</p>
-      <div className="bots-scroll"><button type="button" className="primary" onClick={onSettings}>Open Connections</button></div>
-    </>
-  )
-  return (
-    <>
-      <header className="pane-head"><span>Connected apps · {connections.length}</span>
-        <button type="button" className="ghost" onClick={() => void load()}>Refresh</button></header>
-      <div className="bots-scroll">
-        <form className="bots-type" onSubmit={(event) => {
-          event.preventDefault()
-          void act(invoke<string>('composio_connect', { toolkit }).then((url) => invoke('open_link', { url })))
-        }}>
-          <input className="rail-filter" value={toolkit} placeholder="gmail, slack, github…" aria-label="App to connect" onChange={(e) => setToolkit(e.target.value)} />
-          <button type="submit" disabled={!toolkit.trim()}>Connect</button>
-        </form>
-        {connections.map((connection) => (
-          <div key={connection.id} className="chat-item">
-            <span className="chat-row"><span className="chat-title">{connection.toolkit}</span><span className="chat-stamp">{connection.status.toLowerCase()}</span></span>
-            <button type="button" className="chat-more" aria-label={`Disconnect ${connection.toolkit}`}
-              onClick={() => void act(invoke('composio_disconnect', { toolkit: connection.toolkit }).then(load))}>×</button>
-          </div>
-        ))}
-        <h3 className="bots-label">Action permissions</h3>
-        {!Object.keys(roster.policies).length && <p className="hint">Every app action asks first. “Always allow” on a card lists the action here.</p>}
-        {Object.entries(roster.policies).map(([slug, mode]) => (
-          <label key={slug} className="bots-policy"><span>{slug.toLowerCase().replace(/_/g, ' ')}</span>
-            <select value={mode} onChange={(e) => void act(invoke('bot_policy_set', { slug, mode: e.target.value || null }))}>
-              {MODES.map(([value, label]) => <option key={label} value={value}>{label}</option>)}
-            </select></label>
-        ))}
-      </div>
-    </>
-  )
-}

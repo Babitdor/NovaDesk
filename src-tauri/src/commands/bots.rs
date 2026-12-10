@@ -34,6 +34,7 @@ pub fn bots_list(state: State<'_, AppState>) -> Result<Value, AppError> {
         "bots": index.bots,
         "routines": index.routines,
         "policies": index.policies,
+        "tasks": index.tasks,
         "running": bots.running(),
         "composio": bots.composio().configured(),
     }))
@@ -59,6 +60,7 @@ pub struct BotDraft {
     #[serde(default)]
     primary: bool,
     voice: Option<String>,
+    voice_speed: Option<f32>,
     #[serde(default)]
     members: Vec<String>,
     #[serde(default)]
@@ -116,7 +118,8 @@ pub fn bot_save(draft: BotDraft, state: State<'_, AppState>) -> Result<Bot, AppE
         bot.avatar_color = draft.avatar_color.clone();
         bot.model = draft.model.clone().filter(|model| !model.trim().is_empty());
         bot.primary = draft.primary && bot.kind == BotKind::Agent;
-        bot.voice = draft.voice.clone();
+        bot.voice = draft.voice.clone().filter(|voice| !voice.is_empty());
+        bot.voice_speed = draft.voice_speed.map(|speed| speed.clamp(0.5, 2.0));
         if bot.kind == BotKind::Room {
             bot.members = draft.members.clone();
         }
@@ -147,6 +150,7 @@ pub async fn bot_delete(id: String, state: State<'_, AppState>) -> Result<(), Ap
     bots.store().write(|index| {
         index.bots.retain(|bot| bot.id != id);
         index.routines.retain(|routine| routine.bot_id != id);
+        index.tasks.retain(|task| task.bot_id != id);
         for group in &mut index.bots {
             group.members.retain(|member| member != &id);
         }
@@ -563,46 +567,232 @@ pub fn bot_library_delete(
     std::fs::remove_file(&path).map_err(|e| AppError::from_io(e, &path))
 }
 
-/// What Nova remembers for the bot: the text files of `~/.nova/agents/bot-<id>/`.
+/// The bot's Nova memory folder, `~/.nova/agents/bot-<id>/`.
+fn memory_root(id: &str) -> Result<PathBuf, AppError> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(AppError::PathEscape(id.into()));
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or_else(|| AppError::Agent("No home folder".into()))?;
+    Ok(PathBuf::from(home)
+        .join(".nova")
+        .join("agents")
+        .join(format!("bot-{id}")))
+}
+
+/// A memory file the owner may touch: `agent.md` or a topic in `memories/`.
+fn memory_file(id: &str, name: &str) -> Result<PathBuf, AppError> {
+    let root = memory_root(id)?;
+    match name.strip_prefix("memories/") {
+        _ if name == "agent.md" => Ok(root.join(name)),
+        Some(topic) if topic.ends_with(".md") => inside(&root.join("memories"), topic),
+        _ => Err(AppError::PathEscape(name.into())),
+    }
+}
+
+/// What Nova remembers for the bot: `agent.md` and its topic files.
 #[tauri::command]
 pub fn bot_memory(id: String, state: State<'_, AppState>) -> Result<Vec<Value>, AppError> {
     bots(&state)?;
-    if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(AppError::PathEscape(id));
+    let root = memory_root(&id)?;
+    let mut names = vec!["agent.md".to_owned()];
+    for entry in std::fs::read_dir(root.join("memories"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".md") {
+            names.push(format!("memories/{name}"));
+        }
     }
-    let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else {
-        return Ok(Vec::new());
+    Ok(names
+        .into_iter()
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(memory_file(&id, &name).ok()?).ok()?;
+            Some(json!({ "name": name, "text": text }))
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn bot_memory_save(
+    id: String,
+    name: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    bots(&state)?;
+    let path = memory_file(&id, &name)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| AppError::from_io(e, dir))?;
+    }
+    std::fs::write(&path, text).map_err(|e| AppError::from_io(e, &path))
+}
+
+#[tauri::command]
+pub fn bot_memory_delete(
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    bots(&state)?;
+    if name == "agent.md" {
+        return Err(AppError::Agent(
+            "agent.md can be emptied, not deleted".into(),
+        ));
+    }
+    let path = memory_file(&id, &name)?;
+    std::fs::remove_file(&path).map_err(|e| AppError::from_io(e, &path))
+}
+
+/// The bot's own skills: Nova reads project skills from `.nova/skills/` under
+/// its workspace, which for a bot is its Library.
+fn skills_dir(bots: &BotsState, id: &str) -> PathBuf {
+    bots.store().library(id).join(".nova").join("skills")
+}
+
+/// `name: x` or `description: x` from a SKILL.md's frontmatter.
+fn front<'a>(head: &'a str, key: &str) -> &'a str {
+    head.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+        .map_or("", str::trim)
+}
+
+#[tauri::command]
+pub fn bot_skills(id: String, state: State<'_, AppState>) -> Result<Vec<Value>, AppError> {
+    let dir = skills_dir(&bots(&state)?, &id);
+    let mut skills: Vec<Value> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let slug = entry.file_name().to_string_lossy().into_owned();
+            let raw = std::fs::read_to_string(entry.path().join("SKILL.md")).ok()?;
+            let (head, body) = raw
+                .strip_prefix("---")
+                .and_then(|rest| rest.split_once("\n---"))
+                .unwrap_or(("", raw.as_str()));
+            Some(json!({
+                "slug": slug,
+                "description": front(head, "description"),
+                "body": body.trim_start_matches(['\r', '\n']),
+            }))
+        })
+        .collect();
+    skills.sort_by(|a, b| a["slug"].as_str().cmp(&b["slug"].as_str()));
+    Ok(skills)
+}
+
+/// Creates or replaces a skill. Its folder is named after it, as Nova expects.
+#[tauri::command]
+pub fn bot_skill_save(
+    id: String,
+    previous: Option<String>,
+    name: String,
+    description: String,
+    body: String,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let dir = skills_dir(&bots(&state)?, &id);
+    let mut slug = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_end_matches('-').chars().take(64).collect();
+    let description = description.trim().replace(['\r', '\n'], " ");
+    if slug.is_empty() || body.trim().is_empty() {
+        return Err(AppError::Agent("A skill needs a name and steps".into()));
+    }
+    let folder = inside(&dir, &slug)?;
+    std::fs::create_dir_all(&folder).map_err(|e| AppError::from_io(e, &folder))?;
+    let description = if description.is_empty() {
+        name.trim().to_owned()
+    } else {
+        description
     };
-    let root = PathBuf::from(home)
-        .join(".nova")
-        .join("agents")
-        .join(format!("bot-{id}"));
-    let mut files = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                stack.push(path);
-            } else if meta.len() <= 256 * 1024 && files.len() < 200 {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    let name = path
-                        .strip_prefix(&root)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    files.push(json!({ "name": name, "text": text }));
+    let text = format!(
+        "---\nname: {slug}\ndescription: {description}\n---\n\n{}\n",
+        body.trim()
+    );
+    let file = folder.join("SKILL.md");
+    std::fs::write(&file, text).map_err(|e| AppError::from_io(e, &file))?;
+    if let Some(old) = previous.filter(|old| old != &slug) {
+        let old = inside(&dir, &old)?;
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(slug)
+}
+
+#[tauri::command]
+pub fn bot_skill_delete(
+    id: String,
+    slug: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let folder = inside(&skills_dir(&bots(&state)?, &id), &slug)?;
+    std::fs::remove_dir_all(&folder).map_err(|e| AppError::from_io(e, &folder))
+}
+
+/// The Composio app catalog and what is connected, for the apps browser.
+#[tauri::command]
+pub async fn composio_apps(state: State<'_, AppState>) -> Result<Value, AppError> {
+    let bots = bots(&state)?;
+    let apps = bots.composio().catalog().await?;
+    let connected = bots.composio().connected_toolkits().await;
+    Ok(json!({ "apps": apps, "connected": connected }))
+}
+
+/// Messages across every bot's current chat that contain `query`, newest first.
+#[tauri::command]
+pub fn bots_search(query: String, state: State<'_, AppState>) -> Result<Vec<Value>, AppError> {
+    let bots = bots(&state)?;
+    let needle = query.trim().to_lowercase();
+    if needle.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut hits = Vec::new();
+    // ponytail: reads every transcript per search; an index if chats grow large.
+    for bot in bots.store().read(|index| index.bots.clone()) {
+        let mut at = bot.created_at;
+        for entry in bots.store().rows(&bot.id, bot.generation) {
+            let text = match entry {
+                Entry::User { text, at: when, .. } | Entry::Post { text, at: when, .. } => {
+                    at = when;
+                    text
                 }
+                Entry::Event {
+                    event: crate::events::AgentEvent::MessageFinal { text, .. },
+                    ..
+                } => text,
+                _ => continue,
+            };
+            let lower = text.to_lowercase();
+            if let Some(found) = lower.find(&needle) {
+                // A window around the match, on character boundaries of the lowered text.
+                let start = lower[..found]
+                    .char_indices()
+                    .rev()
+                    .nth(40)
+                    .map_or(0, |(i, _)| i);
+                let snippet: String = lower[start..].chars().take(140).collect();
+                hits.push(json!({ "botId": bot.id, "snippet": snippet, "at": at }));
             }
         }
     }
-    Ok(files)
+    hits.sort_by(|a, b| b["at"].as_u64().cmp(&a["at"].as_u64()));
+    hits.truncate(60);
+    Ok(hits)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::inside;
+    use super::{inside, memory_file};
     use std::path::Path;
 
     #[test]
@@ -612,5 +802,21 @@ mod tests {
         for bad in ["..", "../x", "a/b", "a\\b", "C:x", ""] {
             assert!(inside(dir, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn memory_edits_stay_on_agent_md_and_topic_files() {
+        assert!(memory_file("abc", "agent.md").is_ok());
+        assert!(memory_file("abc", "memories/work.md").is_ok());
+        for bad in [
+            "memories/../agent.md",
+            "memories/a/b.md",
+            "memories/x.txt",
+            "learning.sqlite3",
+            "../agent.md",
+        ] {
+            assert!(memory_file("abc", bad).is_err(), "{bad}");
+        }
+        assert!(memory_file("../x", "agent.md").is_err());
     }
 }

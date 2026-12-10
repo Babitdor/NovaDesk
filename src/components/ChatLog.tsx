@@ -1,3 +1,4 @@
+import type { Preferences } from '../lib/settings'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ActivityGroup, Thinking } from './ActivityGroup'
@@ -39,8 +40,9 @@ function ForkGlyph() {
   </svg>
 }
 
-const ConversationItem = memo(function ConversationItem({ item, markdown, backend, onFork }: {
-  item: ChatItem; markdown: boolean; backend: string; onFork: (itemId: string) => void
+const ConversationItem = memo(function ConversationItem({ item, markdown, backend, onFork, voiceFor }: {
+  item: ChatItem; markdown: boolean; backend: string; onFork?: (itemId: string) => void
+  voiceFor?: (author: string) => Preferences
 }) {
   const [copy, setCopy] = useState('')
   switch (item.kind) {
@@ -78,11 +80,11 @@ const ConversationItem = memo(function ConversationItem({ item, markdown, backen
                   {copy === 'Copied' ? <CheckGlyph /> : <CopyGlyph />}
                 </button>
                 {copy && copy !== 'Copied' && <small role="status">{copy}</small>}
-                {!item.plain && <Playback id={item.id} text={text} />}
-                <button className="ghost" type="button" title="Fork from this reply"
+                {!item.plain && <Playback id={item.id} text={text} preferences={voiceFor?.(author)} />}
+                {onFork && <button className="ghost" type="button" title="Fork from this reply"
                   aria-label="Fork from this reply" onClick={() => onFork(item.id)}>
                   <ForkGlyph />
-                </button>
+                </button>}
               </div>
             )}
           </header>
@@ -100,9 +102,11 @@ const ConversationItem = memo(function ConversationItem({ item, markdown, backen
   }
 })
 
-export function ChatLog({ items, busy, markdown, backend, workspaceReady, compact, expandTools, onFork }: {
+export function ChatLog({ items, busy, markdown, backend, workspaceReady, compact, expandTools, onFork, voiceFor }: {
   items: ChatItem[]; busy: boolean; markdown: boolean; backend: string; workspaceReady: boolean
-  compact: boolean; expandTools: boolean; onFork: (itemId: string) => void
+  compact: boolean; expandTools: boolean; onFork?: (itemId: string) => void
+  /// Bots read their own replies in their own voice.
+  voiceFor?: (author: string) => Preferences
 }) {
   const viewport = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
@@ -161,7 +165,7 @@ export function ChatLog({ items, busy, markdown, backend, workspaceReady, compac
           )}
           {activityEntries(items).map((item) => item.kind === 'activity'
             ? <ActivityGroup key={item.id} items={item.items} expand={expandTools} />
-            : <ConversationItem key={item.id} item={item} markdown={markdown} backend={backend} onFork={onFork} />)}
+            : <ConversationItem key={item.id} item={item} markdown={markdown} backend={backend} onFork={onFork} voiceFor={voiceFor} />)}
           {waitingForProgress && <Thinking text="" active /> }
         </div>
       </div>

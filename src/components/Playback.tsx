@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from 'react'
-import { loadPreferences } from '../lib/settings'
+import { loadPreferences, type Preferences } from '../lib/settings'
 import { pauseSpeaking, playbackSnapshot, resumeSpeaking, speakReply, stopSpeaking, subscribePlayback } from '../lib/speak'
 
 /// Icons instead of three words: the reply head already carries "Copy reply", and
 /// stacked labels there read as a sentence rather than controls. Each button keeps
 /// a title and an aria-label, so the drawing is never the only name for it.
-export function Playback({ id, text }: { id?: string; text?: string }) {
+export function Playback({ id, text, preferences }: { id?: string; text?: string; preferences?: Preferences }) {
   const state = useSyncExternalStore(subscribePlayback, playbackSnapshot)
   const active = Boolean(state.id) && (!id || state.id === id)
   if (!text && (!active || state.status === 'idle')) return null
@@ -14,7 +14,7 @@ export function Playback({ id, text }: { id?: string; text?: string }) {
     : state.status === 'loading' ? 'Pause loading audio' : 'Pause audio'
   return <span className="playback" aria-label="Read aloud controls">
     {text && !playing && <button type="button" className="ghost" title="Read aloud" aria-label="Read aloud"
-      onClick={() => void speakReply(text, { ...loadPreferences(), speak:true }, id)}>
+      onClick={() => void speakReply(text, { ...(preferences ?? loadPreferences()), speak:true }, id)}>
       <SpeakGlyph />
     </button>}
     {playing && <>

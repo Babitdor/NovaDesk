@@ -253,10 +253,17 @@ async fn request(
         .map_err(|error| format!("Could not create the bot's Library: {error}"))?;
     let workspace =
         crate::workspace::WorkspaceGuard::new(&library).map_err(|error| error.to_string())?;
-    let apps = bots.composio().connected_toolkits().await;
-    let instructions = bots.store().read(|index| {
-        super::prompt::instructions(index, bot, &apps, &library.display().to_string())
-    });
+    let instructions = super::prompt::instructions(bot, &library.display().to_string());
+    // A boot only starts the process; a turn carries what changes as the bot works.
+    let prompt = if active {
+        let apps = bots.composio().connected_toolkits().await;
+        let context = bots
+            .store()
+            .read(|index| super::prompt::context(index, bot, &apps));
+        format!("{context}\n\n{prompt}")
+    } else {
+        prompt
+    };
     let tools = crate::tools::bridge(&state.tools)
         .filter(|_| state.tools.enabled())
         .map(|bridge| {

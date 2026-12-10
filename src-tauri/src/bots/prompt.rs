@@ -1,13 +1,15 @@
 //! What a bot is told on top of Nova's own system prompt (ported from
-//! NovaBot's prompt.ts). Nothing here depends on the clock: the text is part
-//! of the cached prompt, and a change respawns the bot's Nova process.
+//! NovaBot's prompt.ts). `instructions` is the system prompt: a change to it
+//! respawns the bot's Nova process, and its computer (a QEMU child) dies with
+//! it, so it holds only what the owner edits. What changes as the bot works
+//! (team, groups, routines, apps) goes with each turn, from `context`.
 
 use std::fmt::Write;
 
 use super::routines::describe;
 use super::store::{Bot, BotKind, Index};
 
-pub fn instructions(index: &Index, bot: &Bot, apps: &[String], library: &str) -> String {
+pub fn instructions(bot: &Bot, library: &str) -> String {
     let mut text = String::new();
     let label = if bot.label.is_empty() {
         String::new()
@@ -35,6 +37,7 @@ Nova Desktop serves extra tools through its MCP server nova-desktop; discover th
 - ask_user asks the user a question when a decision is genuinely theirs. After calling it, stop; the answer arrives as the next message.
 - For anything on a schedule, use create_routine (list_routines, update_routine, delete_routine to manage them), not a private cron job.
 - send_to_bot hands work to another agent on the team or asks them something; their reply comes back to you as a message. post_to_group posts into a group chat you belong to.
+- track_task and update_tracked_task track work the user asked for, one task per request, so they can see what is in progress and what waits on them.
 - stay_silent ends a turn without telling the user anything. Use it for routines and agent-to-agent exchanges that produced nothing worth their attention.
 
 ## Your computer
@@ -45,9 +48,27 @@ You have your own Linux computer (a VM). Use computer_status, computer_screensho
 - Never say something is done unless a tool result shows it. Never invent facts.
 - Report outcomes; do not narrate each tool call.
 
-## Context
-- Connected apps: {}",
-        if apps.is_empty() { "none yet".to_owned() } else { apps.join(", ") }
+Each message starts with a [Context] block: your team, groups, routines and connected apps as they are now."
+    );
+    if !bot.instructions.is_empty() {
+        let _ = write!(
+            text,
+            "\n\n## Instructions from the user\n{}",
+            bot.instructions
+        );
+    }
+    text
+}
+
+/// The team, groups, routines and apps as they are now, sent with each turn.
+pub fn context(index: &Index, bot: &Bot, apps: &[String]) -> String {
+    let mut text = format!(
+        "[Context]\n- Connected apps: {}",
+        if apps.is_empty() {
+            "none yet".to_owned()
+        } else {
+            apps.join(", ")
+        }
     );
     let team: Vec<String> = index
         .bots
@@ -97,14 +118,7 @@ You have your own Linux computer (a VM). Use computer_status, computer_screensho
         })
         .collect();
     if !routines.is_empty() {
-        let _ = write!(text, "\n\n## Your routines\n{}", routines.join("\n"));
-    }
-    if !bot.instructions.is_empty() {
-        let _ = write!(
-            text,
-            "\n\n## Instructions from the user\n{}",
-            bot.instructions
-        );
+        let _ = write!(text, "\n- Your routines:\n{}", routines.join("\n"));
     }
     text
 }
@@ -137,8 +151,8 @@ mod tests {
             bots: vec![ada.clone(), bo, room],
             ..Index::default()
         };
-        let text = instructions(&index, &ada, &["gmail".into()], "C:/lib");
-        assert!(text.starts_with("# Team app\nYou are Ada"));
+        assert!(instructions(&ada, "C:/lib").starts_with("# Team app\nYou are Ada"));
+        let text = context(&index, &ada, &["gmail".into()]);
         assert!(text.contains("- Bo [main point of contact]"));
         assert!(!text.contains("- Ada"));
         assert!(text.contains("Group chats you are in: Launch"));
