@@ -136,6 +136,7 @@ mod tests {
             workspace: None,
             requests_file: None,
             tools: None,
+            bot: None,
         }
     }
 

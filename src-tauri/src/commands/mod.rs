@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod app;
+pub mod bots;
 pub mod browser;
 pub mod dialogs;
 pub mod github;

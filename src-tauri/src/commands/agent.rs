@@ -102,6 +102,7 @@ pub async fn prewarm_nova(
         requests_file,
         tools,
         read_only: false,
+        bot: None,
     };
     tauri::async_runtime::spawn(async move {
         let _ = agent.prewarm(req).await;
@@ -381,6 +382,7 @@ pub async fn start_turn(
         personality,
         requests_file,
         tools,
+        bot: None,
     };
 
     tauri::async_runtime::spawn(async move {

@@ -266,6 +266,11 @@ async fn native(
             .await
         }
         "ask_user" => ask_user(context, tools, arguments).await,
+        name if crate::bots::tools::NAMES.contains(&name) => {
+            let state = require_state(context)?;
+            let (bot, turn) = bot_caller(tools, arguments)?;
+            crate::bots::tools::call(&state.bots, &bot, &turn, name, arguments).await
+        }
         "capture_browser" => browser::capture(context.app()?).await,
         other => Err(AppError::Tools(format!(
             "{other} is in the catalogue but has no handler; that is a bug"
@@ -317,6 +322,15 @@ async fn ask_user(
     let scope = arguments["_desktopTurnId"]
         .as_str()
         .and_then(|turn| tools.scope_for_turn(turn));
+    // A bot's question is a card in its own chat; the answer is its next message.
+    if let Some(bot) = scope.as_ref().and_then(crate::bots::scope_bot) {
+        let state = require_state(context)?;
+        let turn = scope
+            .as_ref()
+            .map(|scope| scope.turn_id.clone())
+            .unwrap_or_default();
+        return crate::bots::tools::ask_user(&state.bots, bot, &turn, question, options);
+    }
     crate::tools::frontend::ask_within(
         context.app()?,
         tools,
@@ -332,6 +346,18 @@ async fn ask_user(
         crate::tools::frontend::QUESTION_TIMEOUT,
     )
     .await
+}
+
+/// The bot and turn behind a call, from the caller's authenticated scope.
+fn bot_caller(tools: &ToolsState, arguments: &Value) -> Result<(String, String), AppError> {
+    let scope = arguments["_desktopTurnId"]
+        .as_str()
+        .and_then(|turn| tools.scope_for_turn(turn))
+        .ok_or_else(|| AppError::Tools("Bot tools require an active bot session".into()))?;
+    let bot = crate::bots::scope_bot(&scope)
+        .ok_or_else(|| AppError::Tools("Bot tools are only for bots".into()))?
+        .to_owned();
+    Ok((bot, scope.turn_id))
 }
 
 fn require_state(context: &CallContext) -> Result<&crate::AppState, AppError> {

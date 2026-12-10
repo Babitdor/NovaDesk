@@ -1,4 +1,5 @@
 mod agent;
+pub mod bots;
 mod commands;
 mod error;
 mod events;
@@ -84,6 +85,8 @@ pub struct AppState {
     pub preview: commands::preview::PreviewSlot,
     /// Paired devices and the opt-in LAN listener; see novaconnect.rs.
     pub novaconnect: novaconnect::NovaConnect,
+    /// The Bots view: persistent agents with their own queues and processes.
+    pub bots: bots::BotsState,
 }
 
 impl AppState {
@@ -116,6 +119,7 @@ impl AppState {
             tools: tools::ToolsState::default(),
             preview: Arc::new(Mutex::new(None)),
             novaconnect: novaconnect::NovaConnect::default(),
+            bots: bots::BotsState::default(),
         }
     }
 
@@ -126,6 +130,9 @@ impl AppState {
     /// Stops every turn and child process. Called when the window closes and when
     /// the app exits, so closing Nova never orphans a running build.
     pub fn cancel_all(&self) {
+        for bot in self.bots.running() {
+            self.bots.cancel(&bot);
+        }
         for (id, turn) in self.turns.lock().expect("turns mutex poisoned").iter() {
             turn.cancel.cancel();
             self.permissions.finish(id);
@@ -282,6 +289,32 @@ pub fn run() {
         commands::novaconnect::novaconnect_cancel_pairing,
         commands::novaconnect::novaconnect_forget,
         commands::novaconnect::novaconnect_publish,
+        commands::bots::bots_list,
+        commands::bots::bot_save,
+        commands::bots::bot_delete,
+        commands::bots::bot_rows,
+        commands::bots::bot_send,
+        commands::bots::bot_cancel,
+        commands::bots::bot_new_chat,
+        commands::bots::bot_respond,
+        commands::bots::bot_interrupt,
+        commands::bots::bot_card_answer,
+        commands::bots::bot_app_connected,
+        commands::bots::routine_save,
+        commands::bots::routine_delete,
+        commands::bots::routine_run,
+        commands::bots::bot_policy_set,
+        commands::bots::composio_status,
+        commands::bots::composio_set_key,
+        commands::bots::composio_connect,
+        commands::bots::composio_disconnect,
+        commands::bots::bot_computer,
+        commands::bots::bot_screen,
+        commands::bots::bot_screen_frame,
+        commands::bots::bot_library,
+        commands::bots::bot_library_open,
+        commands::bots::bot_library_delete,
+        commands::bots::bot_memory,
         agent::models::agent_models,
         commands::process::run_command,
         commands::process::kill_process,
@@ -375,6 +408,14 @@ pub fn run() {
             // is async and boot must not wait on it; a failure is reported and
             // the app still runs, since the pane can say why.
             let handle = app.handle().clone();
+            if let (Ok(data), Ok(config)) =
+                (handle.path().app_data_dir(), handle.path().app_config_dir())
+            {
+                handle
+                    .state::<AppState>()
+                    .bots
+                    .init(handle.clone(), &data, &config);
+            }
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>().inner().clone();
                 if let Err(err) = tools::server::start(handle.clone(), state.clone()).await {
@@ -426,7 +467,13 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            app_handle.state::<AppState>().cancel_all();
+            let state = app_handle.state::<AppState>();
+            state.cancel_all();
+            state.bots.close_all();
+            // ponytail: a cancelled turn drops its bot's process a moment later;
+            // one that takes longer than this first second is killed, VM and all.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            agent::nova::wait_retired(std::time::Duration::from_secs(90));
         }
     });
 }

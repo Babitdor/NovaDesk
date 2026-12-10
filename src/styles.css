@@ -4568,3 +4568,78 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .ask-user-question { margin: 4px 0 8px; font-size: 15px; font-weight: 600; }
 .ask-user-question p { margin: 0; }
 .ask-user textarea { width: 100%; resize: vertical; font: inherit; }
+
+/* bots ------------------------------------------------------------- */
+/* The Bots workspace is the task shell without the view rail: the same rail,
+   transcript and panel, so only what is new is styled here. */
+.bots-shell {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'sidebar chat panel';
+}
+.bots-shell .main { margin-right: 0; }
+.bots-shell .right { margin-left: 8px; }
+
+.rail-mode { display: flex; flex: none; margin: 10px 10px 0; border: 1px solid var(--line); }
+.rail-mode button { flex: 1; padding: 6px 8px; border: 0; color: var(--muted); }
+.rail-mode button.is-on { color: var(--accent); background: var(--accent-wash); }
+.rail-mode button + button { border-left: 1px solid var(--line); }
+.rail.is-closed .rail-mode { display: none; }
+
+.rail-section {
+  display: flex; align-items: center; justify-content: space-between;
+  margin: 12px 2px 2px; padding: 0 6px;
+  font-size: 10.5px; font-weight: 500; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted);
+}
+.bots-row { align-items: center; }
+.bots-row .chat-title { flex: 1; }
+
+.bots-head { position: relative; z-index: 1; }
+.bots-title { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
+.bots-title small { color: var(--muted); letter-spacing: 0.12em; }
+.bots-empty {
+  position: relative; z-index: 1; margin: auto; width: min(100%, 420px);
+  display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
+}
+
+.bots-actions { display: inline-flex; flex-wrap: wrap; gap: 2px; }
+.bots-pane { overflow: hidden; }
+.bots-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 16px; display: flex; flex-direction: column; gap: 8px; }
+.bots-scroll > .hint { padding: 6px 2px; }
+
+.bots-screen { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: flex-start; justify-content: center; padding: 10px; background: var(--screen); }
+.bots-screen img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); }
+.bots-screen.is-manual img { cursor: crosshair; outline: 2px solid var(--accent); outline-offset: -1px; }
+.bots-type { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); flex: none; }
+.bots-scroll .bots-type { padding: 0; border: 0; }
+.bots-type .rail-filter { flex: 1; margin: 0; }
+
+.bots-item { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+.bots-item small, .bots-facts dt, .bots-label { color: var(--muted); font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; }
+.bots-item p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.bots-item pre, .bots-item summary { font-family: var(--f-mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
+.bots-item summary { margin: 0; cursor: pointer; }
+.bots-facts { margin: 0; padding: 10px 12px; display: grid; gap: 4px; font-size: 12px; overflow: auto; }
+.bots-facts dd { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bots-label { margin: 12px 0 2px; font-weight: 500; }
+.bots-policy { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+
+.bots-editor { position: relative; z-index: 1; display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.bots-fields { display: flex; flex-direction: column; gap: 10px; width: min(100%, 560px); padding: 14px var(--conversation-gutter, 12px) 20px; }
+.bots-scroll .bots-fields { width: 100%; padding: 0 0 8px; border-bottom: 1px solid var(--line); }
+.bots-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.bots-fields label > span { color: var(--muted); font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; }
+.bots-fields :is(input:not([type='checkbox']), textarea, select) {
+  font: inherit; font-size: 12.5px; color: var(--ink); background: var(--screen);
+  border: 1px solid var(--line); border-radius: 0; padding: 6px 8px; outline: none;
+}
+.bots-fields :is(input, textarea, select):focus { border-color: var(--accent); }
+.bots-fields textarea { resize: vertical; }
+.bots-fields fieldset { border: 1px solid var(--line); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.bots-fields legend { color: var(--muted); font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; }
+.bots-fields .bots-check { flex-direction: row; align-items: center; gap: 8px; }
+.bots-fields .approval-actions { margin-top: 4px; }
+.bots-swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+.bots-swatches button { padding: 4px; line-height: 0; }
+.bots-swatches button[aria-checked='true'] { border-color: var(--accent); background: var(--accent-wash); }
+.bots-swatches .bots-color { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 2px solid var(--panel); }
+.bots-swatches .bots-color[aria-checked='true'] { box-shadow: 0 0 0 2px var(--accent); }

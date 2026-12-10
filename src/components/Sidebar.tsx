@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import type { WorkspaceInfo } from '../lib/events'
 import { railMax, railMin } from '../lib/layout'
+import { RailMode } from './RailMode'
 import { Splitter } from './Splitter'
 import { stamp, type Chat } from '../lib/sessions'
 
@@ -22,6 +23,7 @@ type Props = {
   onOpenFolder: () => void
   onSettings: () => void
   onTeams: () => void
+  onBots: () => void
   folderBusy: boolean
   onWidth: (width: number) => void
   onRename: (id: string, title: string) => void
@@ -43,6 +45,7 @@ export function Sidebar({
   onOpenFolder,
   onSettings,
   onTeams,
+  onBots,
   folderBusy,
   onWidth,
   onRename,
@@ -121,6 +124,7 @@ export function Sidebar({
         </button>
       </div>
 
+      <RailMode mode="tasks" onChange={onBots} />
       <button type="button" className="new-task" onClick={onTeams}>◇ Teams</button>
       <button type="button" className="new-task" onClick={onNew}>
         + New task

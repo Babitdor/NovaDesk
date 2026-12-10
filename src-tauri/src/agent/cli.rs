@@ -1509,6 +1509,7 @@ mod tests {
             personality: None,
             requests_file: None,
             tools: None,
+            bot: None,
         };
         let (pi, _) = arguments("pi", &request, None);
         assert!(pi
@@ -1539,6 +1540,7 @@ mod tests {
             personality: None,
             requests_file: None,
             tools: None,
+            bot: None,
         };
 
         for &(backend, _) in AGENTS.iter().filter(|(id, _)| *id != "nova") {
@@ -1609,6 +1611,7 @@ mod tests {
             }),
             requests_file: None,
             tools: None,
+            bot: None,
         };
         let profile = request.personality.as_ref().unwrap();
         assert!(AGENTS

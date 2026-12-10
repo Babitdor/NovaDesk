@@ -47,6 +47,8 @@ pub type Caller =
 
 pub struct Config {
     pub state: ToolsState,
+    /// Lists a bot's connected-app tools; None in tests.
+    pub bots: Option<crate::bots::BotsState>,
     /// The loopback authority this listener bound to, e.g. 127.0.0.1:51234.
     pub authority: String,
     pub caller: Caller,
@@ -267,7 +269,17 @@ async fn answer(request: &Request, config: &Config) -> (u16, Value) {
         call["params"]["arguments"]["_desktopTurnId"] =
             json!(scope.as_ref().map(|scope| &scope.turn_id));
     }
-    match dispatch(&call, config).await {
+    let bot = scope.as_ref().and_then(crate::bots::scope_bot).is_some();
+    if call["method"] == "tools/call"
+        && !callable(call["params"]["name"].as_str().unwrap_or_default(), bot)
+    {
+        let name = call["params"]["name"].as_str().unwrap_or_default();
+        return (
+            200,
+            error_body(call["id"].clone(), -32602, &format!("unknown tool: {name}")),
+        );
+    }
+    match dispatch(&call, config, bot).await {
         // A notification carries no id, so it gets no body at all.
         Value::Null => (202, Value::Null),
         answer => (200, answer),
@@ -280,7 +292,7 @@ fn alternate(authority: &str) -> String {
     authority.replacen("127.0.0.1", "localhost", 1)
 }
 
-async fn dispatch(call: &Value, config: &Config) -> Value {
+async fn dispatch(call: &Value, config: &Config, bot: bool) -> Value {
     let id = call.get("id").cloned().unwrap_or(Value::Null);
     if call.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return error_body(id, -32600, "this endpoint speaks JSON-RPC 2.0");
@@ -299,7 +311,18 @@ async fn dispatch(call: &Value, config: &Config) -> Value {
                 "serverInfo": { "name": "nova-desktop", "version": env!("CARGO_PKG_VERSION") },
             }),
         ),
-        "tools/list" => result_body(id, json!({ "tools": listing() })),
+        "tools/list" => {
+            let mut tools = listing(bot);
+            if let Some(bots) = config
+                .bots
+                .as_ref()
+                .filter(|bots| bot && bots.composio().configured())
+            {
+                // A Composio outage leaves the bot its own tools rather than none.
+                tools.extend(bots.composio().tools().await.unwrap_or_default());
+            }
+            result_body(id, json!({ "tools": tools }))
+        }
         "ping" => result_body(id, json!({})),
         "tools/call" => {
             let name = params
@@ -310,9 +333,6 @@ async fn dispatch(call: &Value, config: &Config) -> Value {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            if !crate::tools::TOOLS.iter().any(|tool| tool.id == name) {
-                return error_body(id, -32602, &format!("unknown tool: {name}"));
-            }
             let outcome = (config.caller)(name, arguments).await;
             match outcome {
                 Ok(value) => result_body(id, tool_content(value, false)),
@@ -325,10 +345,28 @@ async fn dispatch(call: &Value, config: &Config) -> Value {
     }
 }
 
-/// The catalogue as an MCP client sees it.
-fn listing() -> Vec<Value> {
+/// A bot's session sees its own tools, ask_user and its connected apps; a task
+/// session sees everything else.
+fn visible(tool: &crate::tools::Tool, bot: bool) -> bool {
+    if bot {
+        tool.group == crate::tools::Group::Bots || tool.id == "ask_user"
+    } else {
+        tool.group != crate::tools::Group::Bots
+    }
+}
+
+fn callable(name: &str, bot: bool) -> bool {
     crate::tools::TOOLS
         .iter()
+        .any(|tool| tool.id == name && visible(tool, bot))
+        || bot && name.to_ascii_uppercase().starts_with("COMPOSIO_")
+}
+
+/// The catalogue as an MCP client sees it.
+fn listing(bot: bool) -> Vec<Value> {
+    crate::tools::TOOLS
+        .iter()
+        .filter(|tool| visible(tool, bot))
         .map(|tool| {
             json!({
                 "name": tool.id,
@@ -420,6 +458,7 @@ pub async fn start(app: tauri::AppHandle, state: crate::AppState) -> Result<Stri
     state.tools.set_endpoint(endpoint.clone());
 
     let tools = state.tools.clone();
+    let bots = state.bots.clone();
     let caller: Caller = Arc::new(move |name: &str, arguments: Value| {
         // Owned, because the future this returns outlives the call: the
         // caller's &str is borrowed from a socket read that is already gone.
@@ -433,13 +472,21 @@ pub async fn start(app: tauri::AppHandle, state: crate::AppState) -> Result<Stri
             if arguments["_desktopTurnId"].is_string() && scope.is_none() {
                 return Err(AppError::Tools("This task session has ended".into()));
             }
+            let bot = scope
+                .as_ref()
+                .and_then(crate::bots::scope_bot)
+                .map(str::to_owned);
             let mut context = crate::tools::dispatch::CallContext::in_app(app, state.clone()).await;
-            if let Some(scope) = &scope {
+            if let Some(scope) = scope.as_ref().filter(|_| bot.is_none()) {
                 if context.workspace.as_deref() != Some(scope.root.as_path()) {
                     return Err(AppError::Tools(
                         "The tool session belongs to a different workspace".into(),
                     ));
                 }
+                context.workspace = Some(scope.root.clone());
+            }
+            // A bot works in its own Library, whatever folder the window has open.
+            if let (Some(scope), Some(_)) = (&scope, &bot) {
                 context.workspace = Some(scope.root.clone());
             }
             let tools = state.tools.clone();
@@ -459,14 +506,27 @@ pub async fn start(app: tauri::AppHandle, state: crate::AppState) -> Result<Stri
                     .expect("turns mutex")
                     .get(&scope.turn_id)
                     .map(|turn| turn.cancel.clone())
+                    .or_else(|| state.bots.cancel_token(&scope.turn_id))
             });
+            let work = async {
+                match &bot {
+                    Some(bot) if name.to_ascii_uppercase().starts_with("COMPOSIO_") => {
+                        let mut arguments = arguments;
+                        if let Some(object) = arguments.as_object_mut() {
+                            object.remove("_desktopTurnId");
+                        }
+                        crate::bots::tools::composio_call(&state.bots, bot, &name, arguments).await
+                    }
+                    _ => crate::tools::dispatch::call(&context, &tools, &name, arguments).await,
+                }
+            };
             let result = if let Some(cancel) = cancel {
                 tokio::select! { biased;
                     _ = cancel.cancelled() => Err(AppError::Cancelled),
-                    result = crate::tools::dispatch::call(&context, &tools, &name, arguments) => result,
+                    result = work => result,
                 }
             } else {
-                crate::tools::dispatch::call(&context, &tools, &name, arguments).await
+                work.await
             };
             let duration_ms = started.elapsed().as_millis() as u64;
             if let Some(scope) = &scope {
@@ -501,6 +561,7 @@ pub async fn start(app: tauri::AppHandle, state: crate::AppState) -> Result<Stri
     });
     let config = Arc::new(Config {
         state: tools,
+        bots: Some(bots),
         authority,
         caller,
     });
@@ -563,8 +624,19 @@ mod tests {
     /// advertised and answers "unknown method" on the first call.
     #[test]
     fn the_listing_matches_the_registry() {
-        let listing = listing();
-        assert_eq!(listing.len(), crate::tools::TOOLS.len());
+        let tasks = listing(false);
+        let bots = listing(true);
+        assert_eq!(
+            tasks.len() + bots.len(),
+            crate::tools::TOOLS.len() + 1,
+            "ask_user is in both"
+        );
+        assert!(bots.iter().any(|tool| tool["name"] == "send_to_bot"));
+        assert!(!tasks.iter().any(|tool| tool["name"] == "send_to_bot"));
+        assert!(
+            callable("COMPOSIO_SEARCH_TOOLS", true) && !callable("COMPOSIO_SEARCH_TOOLS", false)
+        );
+        let listing = [tasks, bots].concat();
         assert!(listing
             .iter()
             .all(|entry| entry["inputSchema"]["type"] == "object"));

@@ -11,6 +11,7 @@ import { AskUser } from './components/AskUser'
 import { parseQuestion, skipped, type Question, type QuestionAnswer } from './lib/questions'
 import { RightPanel } from './components/RightPanel'
 import { Settings, type Section } from './components/Settings'
+import { BotsView } from './components/BotsView'
 import { Sidebar } from './components/Sidebar'
 import { Sky } from './components/Sky'
 import { TerminalDock, type Dock } from './components/TerminalDock'
@@ -105,6 +106,7 @@ export default function App() {
   const [activeId, setActiveId] = useState(() => chats[0].id)
   const [preferences, setPreferences] = useState(loadPreferences)
   const [settings, setSettings] = useState(false)
+  const [botsOpen, setBotsOpen] = useState(false)
   const [settingsPage, setSettingsPage] = useState<{ section: Section; tab: string }>({ section: 'General', tab: 'Harnesses' })
   const [bridgeQueue, setBridgeQueue] = useState<BridgeRequest[]>([])
   const [terminalCommand, setTerminalCommand] = useState<{ chatId: string; text: string } | null>(null)
@@ -1484,7 +1486,7 @@ export default function App() {
 
   return (
     <>
-      <div className="shell" hidden={settings}>
+      <div className="shell" hidden={settings || botsOpen}>
         <Sidebar chats={chats} activeId={active.id} workspace={workspace}
           open={sidebarOpen} onToggle={() => setSidebarOpen((open) => !open)}
           onTeams={() => {
@@ -1493,6 +1495,7 @@ export default function App() {
             else addTasks([{ ...createChat(), title:'Team workspace', crew:'team', workspace:workspace?.root }])
             setView('Chat')
           }}
+          onBots={() => setBotsOpen(true)}
           onSelect={(id) => withViewTransition(() => setActiveId(id))}
           width={railWidth} onWidth={setRailWidth}
           onRename={(id, title) => {
@@ -1664,6 +1667,7 @@ export default function App() {
             setAttachmentRequest({chatId:active.id, paths, nonce:crypto.randomUUID()})
           }} />
       </div>
+      {botsOpen && !settings && <BotsView onClose={() => setBotsOpen(false)} onSettings={() => openSettings('Connections')} />}
       {settings && <Settings key={workspace?.root} preferences={preferences} update={update}
         initialSection={settingsPage.section} initialTab={settingsPage.tab}
         workspace={workspace} onClose={closeSettings} usageTally={tallyByAgent(chats)} />}

@@ -685,7 +685,7 @@ pub async fn delete_path(path: String, state: State<'_, AppState>) -> Result<(),
 /// Reveal and Open hand the OS one absolute path: the file manager and the app
 /// registry belong to it. This is `open_link`'s rule for URLs, including where
 /// `explorer.exe` actually lives, so the app spawns a system program one way.
-fn system(program: &str) -> tokio::process::Command {
+pub(crate) fn system(program: &str) -> tokio::process::Command {
     #[cfg(windows)]
     let path = std::env::var_os("SystemRoot")
         .map(PathBuf::from)

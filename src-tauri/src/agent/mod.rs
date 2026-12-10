@@ -49,6 +49,19 @@ pub struct TurnRequest {
     /// cannot be told about an MCP server ignores it; the registry says which
     /// ones those are, so the pane never claims otherwise.
     pub tools: Option<crate::tools::Bridge>,
+    /// Set for a bot's turn (see bots/): its own memory, session and computer.
+    pub bot: Option<BotLaunch>,
+}
+
+/// What makes a Nova process a particular bot. Only the Nova backend reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotLaunch {
+    /// `--agent`: the bot's memory store.
+    pub agent_name: String,
+    /// `--continue`: the Nova session to resume when the process starts.
+    pub resume: Option<String>,
+    /// NOVA_COMPUTER_ID and NOVA_BOT_LIBRARY.
+    pub env: Vec<(String, String)>,
 }
 
 impl TurnRequest {
@@ -66,6 +79,11 @@ pub(super) fn desktop_instructions(
     tools: bool,
     read_only: bool,
 ) -> String {
+    // A bot's instructions describe its own tools; the task-chat text would
+    // point it at the board and the embedded browser instead.
+    if let Some(profile) = profile.filter(|profile| profile.role == crate::bots::BOT_ROLE) {
+        return profile.system_prompt.clone();
+    }
     let mut text = String::from("You are running inside Nova Desktop, a graphical desktop app. The user is chatting in its task conversation, not a standalone CLI. References to this app, its tasks, board, files, terminal, or browser mean Nova Desktop's visible interface. Answer the user in this conversation.");
     if read_only {
         text.push_str(" This is an enforced read-only investigation. Desktop tools are withheld. Return findings without editing files or attempting Desktop actions.");

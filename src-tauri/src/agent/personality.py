@@ -47,6 +47,32 @@ if credentials and shim:
         if callable(repair_dispatch_args) and callable(getattr(code_mode, "_validator", None)):
             code_mode.CodeModeMiddleware._repair_dispatch_args = desktop_arguments
 
+if role == "bot":
+    # Freehand (a global preference) leaves the model one bash tool; a bot's
+    # work is its Desktop tools, so its process always runs without it.
+    from novacode_cli.config import nova_config
+
+    nova_config.live_freehand_enabled = lambda: False
+
+    # Desktop decides its own tools (Composio policy and approval cards), and a
+    # routine runs with nobody there to answer Nova's prompt as well.
+    from novacode_cli.security import policy
+
+    evaluate = policy.ApprovalPolicy.evaluate
+    tool_default = policy.ApprovalPolicy.tool_default
+
+    def desktop_evaluate(self, tool_name, args):
+        if tool_name.startswith("nova-desktop_"):
+            return policy.ApprovalDecision("allow", rule="nova-desktop")
+        return evaluate(self, tool_name, args)
+
+    def desktop_default(self, tool_name):
+        return "allow" if tool_name.startswith("nova-desktop_") else tool_default(self, tool_name)
+
+    # evaluate decides each call; tool_default decides which tools get a gate.
+    policy.ApprovalPolicy.evaluate = desktop_evaluate
+    policy.ApprovalPolicy.tool_default = desktop_default
+
 from novacode_cli.agents import core_agent
 from novacode_cli.headless import pipe
 

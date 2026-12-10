@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 
 import { addMcpServer, errorText } from '../lib/ipc'
@@ -65,6 +66,7 @@ export function ConnectionsSettings({ workspaceReady }: { workspaceReady: boolea
   const registered = servers.some((server) => server.name === 'nova-desktop')
 
   return <>
+    <ComposioSettings />
     <NovaConnectSettings />
     <Group title="MCP servers">
       <div className="settings-row">
@@ -253,4 +255,31 @@ function PhoneSettings() {
     </div>
     <p className="settings-status" role="status">{note}</p>
   </Group></>
+}
+
+/// The Composio key behind the Bots' connected apps. Rust checks it with
+/// Composio before keeping it, so a typo never replaces a working key.
+function ComposioSettings() {
+  const [configured, setConfigured] = useState<boolean | null>(null)
+  const [key, setKey] = useState('')
+  const [status, setStatus] = useState('')
+  const refresh = () => invoke<{ configured: boolean }>('composio_status')
+    .then((value) => setConfigured(value.configured)).catch((error) => { setConfigured(false); setStatus(errorText(error)) })
+  useEffect(() => { void refresh() }, [])
+  const save = (next: string | null) => {
+    setStatus('Checking…')
+    invoke('composio_set_key', { key: next })
+      .then(() => { setKey(''); setStatus(next ? 'Saved.' : 'Removed.'); return refresh() })
+      .catch((error) => setStatus(errorText(error)))
+  }
+  return <Group title="Connected apps for Bots (Composio)">
+    <p>{configured ? 'A Composio API key is set. Bots can use the apps you connect.' : 'Add a Composio API key so Bots can use Gmail, Calendar, Slack, GitHub and more.'}</p>
+    <form className="settings-row-controls" onSubmit={(event) => { event.preventDefault(); if (key.trim()) save(key.trim()) }}>
+      <input type="password" value={key} autoComplete="off" placeholder="Composio API key" aria-label="Composio API key"
+        onChange={(event) => setKey(event.target.value)} />
+      <ActionButton icon="save" type="submit" disabled={!key.trim()}>Save</ActionButton>
+      {configured && <ActionButton icon="trash" type="button" onClick={() => save(null)}>Remove</ActionButton>}
+    </form>
+    {status && <p role="status">{status}</p>}
+  </Group>
 }

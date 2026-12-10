@@ -31,7 +31,16 @@ pub fn system_command(name: &str) -> Command {
     command
 }
 
-pub async fn capture(mut command: Command, max: u64) -> Result<Vec<u8>, AppError> {
+pub async fn capture(command: Command, max: u64) -> Result<Vec<u8>, AppError> {
+    capture_within(command, max, Duration::from_secs(30)).await
+}
+
+/// `capture` for calls that legitimately run long, such as an app action.
+pub async fn capture_within(
+    mut command: Command,
+    max: u64,
+    limit: Duration,
+) -> Result<Vec<u8>, AppError> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -40,7 +49,7 @@ pub async fn capture(mut command: Command, max: u64) -> Result<Vec<u8>, AppError
         .spawn()
         .map_err(failure)?;
     let mut data = Vec::new();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(limit, async {
         child
             .stdout
             .take()

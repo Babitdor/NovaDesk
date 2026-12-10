@@ -92,6 +92,7 @@ async fn the_endpoint_speaks_mcp_over_a_socket() {
         listener,
         Arc::new(Config {
             state: state.clone(),
+            bots: None,
             authority: authority.clone(),
             caller: caller(workspace.clone(), data.clone()),
         }),
@@ -112,7 +113,7 @@ async fn the_endpoint_speaks_mcp_over_a_socket() {
     assert!(body["result"]["protocolVersion"].is_string());
     assert!(state.listed_tools().is_empty());
 
-    // tools/list: exactly the registry, each with an object schema.
+    // tools/list: the registry minus the bot-only tools, each with an object schema.
     let (status, body) = post(
         &authority,
         Some(&token),
@@ -122,7 +123,11 @@ async fn the_endpoint_speaks_mcp_over_a_socket() {
     assert_eq!(status, 200);
     assert_eq!(state.listed_tools(), ["pi"]);
     let listed = body["result"]["tools"].as_array().expect("a tool list");
-    assert_eq!(listed.len(), TOOLS.len());
+    let task_tools = TOOLS
+        .iter()
+        .filter(|tool| tool.group != novacode_lib::tools::Group::Bots)
+        .count();
+    assert_eq!(listed.len(), task_tools);
     assert!(listed
         .iter()
         .all(|tool| tool["inputSchema"]["type"] == "object"));

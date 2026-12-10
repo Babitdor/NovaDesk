@@ -1,0 +1,147 @@
+//! What a bot is told on top of Nova's own system prompt (ported from
+//! NovaBot's prompt.ts). Nothing here depends on the clock: the text is part
+//! of the cached prompt, and a change respawns the bot's Nova process.
+
+use std::fmt::Write;
+
+use super::routines::describe;
+use super::store::{Bot, BotKind, Index};
+
+pub fn instructions(index: &Index, bot: &Bot, apps: &[String], library: &str) -> String {
+    let mut text = String::new();
+    let label = if bot.label.is_empty() {
+        String::new()
+    } else {
+        format!(", {},", bot.label)
+    };
+    let _ = write!(
+        text,
+        "# Team app\nYou are {}{label} on the user's team of AI agents in Nova Desktop. The user talks to you in its Bots view.",
+        bot.name
+    );
+    if !bot.description.is_empty() {
+        let _ = write!(text, "\nAbout you: {}", bot.description);
+    }
+    if bot.primary {
+        text.push_str("\nYou are the user's main point of contact and coordinate with the other agents on the team.");
+    }
+    let _ = write!(
+        text,
+        "\n\n## The app's tools
+Nova Desktop serves extra tools through its MCP server nova-desktop; discover them with your tool search.
+- Connected apps (Gmail, Calendar, Slack, GitHub, Notion and many more): find the right action with COMPOSIO_SEARCH_TOOLS, then run it with COMPOSIO_MULTI_EXECUTE_TOOL. Prefer a connected app over doing the same thing in a browser. If the app you need is not connected, call request_app_connection and stop; you will be told when it is connected.
+- Some actions in connected apps wait for the user to approve them; the call just takes longer. If the answer is that they declined, do not retry; find another way or say what you could not do.
+- save_file saves a deliverable in your Library. Your working folder is your Library ({library}), so files you write there show up too. computer_save_file copies a file out of your computer into it.
+- ask_user asks the user a question when a decision is genuinely theirs. After calling it, stop; the answer arrives as the next message.
+- For anything on a schedule, use create_routine (list_routines, update_routine, delete_routine to manage them), not a private cron job.
+- send_to_bot hands work to another agent on the team or asks them something; their reply comes back to you as a message. post_to_group posts into a group chat you belong to.
+- stay_silent ends a turn without telling the user anything. Use it for routines and agent-to-agent exchanges that produced nothing worth their attention.
+
+## Your computer
+You have your own Linux computer (a VM). Use computer_status, computer_screenshot and computer_action for desktop work there, including its browser. If it is not running, ask the user to start it from your Screen panel. The user can watch it live and take control; wait while they hold it.
+
+## Style
+- Write like a sharp colleague texting: short, warm, direct. Lists or tables only when they help.
+- Never say something is done unless a tool result shows it. Never invent facts.
+- Report outcomes; do not narrate each tool call.
+
+## Context
+- Connected apps: {}",
+        if apps.is_empty() { "none yet".to_owned() } else { apps.join(", ") }
+    );
+    let team: Vec<String> = index
+        .bots
+        .iter()
+        .filter(|other| other.id != bot.id && other.kind == BotKind::Agent)
+        .map(|other| {
+            let mut line = format!("- {}", other.name);
+            if !other.label.is_empty() {
+                let _ = write!(line, " ({})", other.label);
+            }
+            if other.primary {
+                line.push_str(" [main point of contact]");
+            }
+            line
+        })
+        .collect();
+    if team.is_empty() {
+        text.push_str("\n- You are the only agent on the team so far.");
+    } else {
+        let _ = write!(text, "\n- Other agents on the team:\n{}", team.join("\n"));
+    }
+    let groups: Vec<&str> = index
+        .bots
+        .iter()
+        .filter(|group| group.kind == BotKind::Room && group.members.contains(&bot.id))
+        .map(|group| group.name.as_str())
+        .collect();
+    if !groups.is_empty() {
+        let _ = write!(text, "\n- Group chats you are in: {}", groups.join(", "));
+    }
+    let routines: Vec<String> = index
+        .routines
+        .iter()
+        .filter(|routine| routine.bot_id == bot.id)
+        .map(|routine| {
+            format!(
+                "- {} ({}): {}; {}",
+                routine.name,
+                routine.id,
+                if routine.enabled {
+                    describe(&routine.spec, routine.next_at)
+                } else {
+                    "paused".into()
+                },
+                routine.prompt.chars().take(120).collect::<String>()
+            )
+        })
+        .collect();
+    if !routines.is_empty() {
+        let _ = write!(text, "\n\n## Your routines\n{}", routines.join("\n"));
+    }
+    if !bot.instructions.is_empty() {
+        let _ = write!(
+            text,
+            "\n\n## Instructions from the user\n{}",
+            bot.instructions
+        );
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_team_and_groups_but_not_itself() {
+        let ada = Bot {
+            id: "a".into(),
+            name: "Ada".into(),
+            ..Bot::default()
+        };
+        let bo = Bot {
+            id: "b".into(),
+            name: "Bo".into(),
+            primary: true,
+            ..Bot::default()
+        };
+        let room = Bot {
+            id: "r".into(),
+            name: "Launch".into(),
+            kind: BotKind::Room,
+            members: vec!["a".into(), "b".into()],
+            ..Bot::default()
+        };
+        let index = Index {
+            bots: vec![ada.clone(), bo, room],
+            ..Index::default()
+        };
+        let text = instructions(&index, &ada, &["gmail".into()], "C:/lib");
+        assert!(text.starts_with("# Team app\nYou are Ada"));
+        assert!(text.contains("- Bo [main point of contact]"));
+        assert!(!text.contains("- Ada"));
+        assert!(text.contains("Group chats you are in: Launch"));
+        assert!(text.contains("Connected apps: gmail"));
+    }
+}

@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -54,9 +54,12 @@ pub struct NovaAgent {
     injected: std::sync::Mutex<HashSet<PathBuf>>,
 }
 
+type Replies = Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<Value>>>>;
+
 struct ActiveInput {
     turn_id: String,
     stdin: Arc<Mutex<ChildStdin>>,
+    replies: Replies,
     steer: Option<mpsc::Sender<SteerRequest>>,
 }
 
@@ -66,9 +69,10 @@ struct SteerRequest {
 }
 
 struct Session {
-    /// `kill_on_drop` is armed: dropping the session ends the agent process.
-    child: Child,
-    _job: super::process::ChildJob,
+    /// Dropping the session retires the process (see `Drop`); `kill_on_drop`
+    /// and the job end it if it does not leave by itself. `None` only in `drop`.
+    child: Option<Child>,
+    job: Option<super::process::ChildJob>,
     stdin: Arc<Mutex<ChildStdin>>,
     lines: mpsc::Receiver<String>,
     cwd: String,
@@ -80,6 +84,9 @@ struct Session {
     supports_steer: bool,
     tools_file: Option<PathBuf>,
     startup_ms: u64,
+    /// Slash commands sent while a turn owns the session; the turn's reader
+    /// hands their `command_result` here.
+    replies: Replies,
     requests_file: Option<PathBuf>,
 }
 
@@ -105,6 +112,7 @@ impl Session {
         personality: Option<&Personality>,
         requests_file: Option<&Path>,
         tools: Option<&crate::tools::Bridge>,
+        bot: Option<&super::BotLaunch>,
     ) -> Result<Self, AppError> {
         // Debug builds time the boot: "slow to reply" is a number, and this is
         // the half of it the app can act on.
@@ -131,6 +139,13 @@ impl Session {
         }
         if let Some(model) = &model {
             command.args(["--model", model]);
+        }
+        if let Some(bot) = bot {
+            command.args(["--agent", &bot.agent_name]);
+            if let Some(session) = &bot.resume {
+                command.args(["--continue", session]);
+            }
+            command.envs(bot.env.iter().map(|(key, value)| (key, value)));
         }
         let mut child = command
             // The session's working directory is fixed at startup: the protocol
@@ -204,8 +219,8 @@ impl Session {
 
         let stdin = Arc::new(Mutex::new(stdin));
         let mut session = Self {
-            child,
-            _job: job,
+            child: Some(child),
+            job: Some(job),
             stdin: Arc::clone(&stdin),
             lines,
             cwd: root.display().to_string(),
@@ -217,6 +232,7 @@ impl Session {
             supports_steer: false,
             tools_file: crate::tools::nova_entry::workspace_credentials(root),
             startup_ms,
+            replies: Replies::default(),
             requests_file: requests_file.map(Path::to_path_buf),
         };
 
@@ -283,6 +299,62 @@ impl Session {
     }
 }
 
+impl Session {
+    fn alive(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+}
+
+/// Sessions asked to shut down that have not exited yet.
+static RETIRING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How long a dropped session may take to exit: a bot suspends its computer
+/// on the way out, which saves the guest's memory to disk.
+const RETIRE_GRACE: Duration = Duration::from_secs(90);
+
+impl Drop for Session {
+    /// Asks Nova to exit instead of killing it, so its exit hook can suspend a
+    /// bot's computer: the job kills QEMU with the process tree, and Cua cannot
+    /// start a QEMU guest that was killed, only resume one that was suspended.
+    fn drop(&mut self) {
+        let (Some(mut child), Some(job)) = (self.child.take(), self.job.take()) else {
+            return;
+        };
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        let stdin = Arc::clone(&self.stdin);
+        // Keep reading stdout so Nova never blocks writing to a full pipe.
+        let mut lines = std::mem::replace(&mut self.lines, mpsc::channel(1).1);
+        RETIRING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        tauri::async_runtime::spawn(async move {
+            let _ = write_frame(&stdin, json!({ "type": "shutdown" })).await;
+            // Only the exit counts: a QEMU guest inherits stdout and holds it open.
+            let drain = async {
+                while lines.recv().await.is_some() {}
+                std::future::pending::<()>().await
+            };
+            let _ = tokio::time::timeout(RETIRE_GRACE, async {
+                tokio::select! { _ = child.wait() => {}, _ = drain => {} }
+            })
+            .await;
+            drop((child, job));
+            RETIRING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+}
+
+/// Blocks until every dropped session has exited or `limit` passes (app exit).
+pub fn wait_retired(limit: Duration) {
+    let until = std::time::Instant::now() + limit;
+    while RETIRING.load(std::sync::atomic::Ordering::SeqCst) > 0
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 async fn tail_suffix(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
     let tail = tail.lock().await;
     if tail.is_empty() {
@@ -338,6 +410,163 @@ async fn reset_conversation(session: &mut Session) -> bool {
     tokio::time::timeout(CLEAR_TIMEOUT, wait)
         .await
         .unwrap_or(false)
+}
+
+/// Hands a `command_result` (or the rejection of a command) to whoever sent it.
+fn route_reply(replies: &Replies, line: &str) -> bool {
+    if !line.contains("command_result") && !line.contains("\"error\"") {
+        return false;
+    }
+    let Ok(frame) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    let Some(id) = frame["request_id"].as_str() else {
+        return false;
+    };
+    let Some(reply) = replies.lock().expect("replies mutex").remove(id) else {
+        return false;
+    };
+    let _ = reply.send(frame);
+    true
+}
+
+impl NovaAgent {
+    /// Runs a slash command on the bot's process and returns its output (a
+    /// bot's `/computer …`). Allowed mid-turn: the running turn's reader
+    /// routes the result back here.
+    pub async fn command(&self, text: &str) -> Result<String, AppError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (reply, answer) = oneshot::channel();
+        let frame = json!({ "type": "command", "id": id, "content": text });
+        let busy = self
+            .input
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| (active.stdin.clone(), active.replies.clone()));
+        let mut idle = None;
+        match busy {
+            Some((stdin, replies)) => {
+                replies
+                    .lock()
+                    .expect("replies mutex")
+                    .insert(id.clone(), reply);
+                write_frame(&stdin, frame).await?;
+            }
+            None => {
+                let mut sessions = self.session.lock().await;
+                let (_, session) = sessions.back_mut().ok_or_else(|| {
+                    AppError::Agent("The bot's Nova process is not running".into())
+                })?;
+                session
+                    .replies
+                    .lock()
+                    .expect("replies mutex")
+                    .insert(id.clone(), reply);
+                write_frame(&session.stdin, frame).await?;
+                idle = Some(sessions);
+            }
+        }
+        let wait = async {
+            // Idle: nobody else reads the session, so read until our reply lands.
+            if let Some(sessions) = idle.as_mut() {
+                let (_, session) = sessions.back_mut().expect("checked above");
+                while let Some(line) = session.lines.recv().await {
+                    if route_reply(&session.replies, &line) {
+                        break;
+                    }
+                }
+            }
+            answer
+                .await
+                .map_err(|_| AppError::Agent("The bot's Nova process exited".into()))
+        };
+        let frame = tokio::time::timeout(Duration::from_secs(180), wait)
+            .await
+            .map_err(|_| AppError::Agent("The command timed out".into()))??;
+        let output = frame["output"]
+            .as_str()
+            .or(frame["message"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        if frame["type"] == "command_result" && frame["ok"].as_bool().unwrap_or(false) {
+            Ok(output)
+        } else {
+            Err(AppError::Agent(if output.is_empty() {
+                "Nova rejected the command".into()
+            } else {
+                output
+            }))
+        }
+    }
+
+    /// Starts the process a turn for `req` would use, without a turn, so a
+    /// bot's computer can be driven before its first message. Returns the
+    /// new session id, if one was spawned.
+    pub async fn boot(&self, req: TurnRequest) -> Result<Option<String>, AppError> {
+        let system_prompt = req.system_prompt();
+        let root = req
+            .workspace
+            .as_ref()
+            .ok_or(AppError::NoWorkspace)?
+            .root()
+            .to_path_buf();
+        let mut guard = self.session.lock().await;
+        if let Some(bridge) = &req.tools {
+            self.write_injection(&root, bridge)?;
+        }
+        let tools_file = req
+            .tools
+            .as_ref()
+            .map(crate::tools::nova_entry::launch_credentials)
+            .transpose()?;
+        let key = session_key(&req, &root);
+        if let Some(at) = guard.iter().position(|(id, _)| id == &key) {
+            let (_, session) = guard.get_mut(at).expect("position was valid");
+            let same = session.root == root
+                && session.model_override == req.model
+                && session.system_prompt == system_prompt
+                && session.tools_file == tools_file
+                && session.requests_file == req.requests_file;
+            if same && session.alive() {
+                return Ok(None);
+            }
+            guard.remove(at);
+        }
+        let session = Session::spawn(
+            &root,
+            req.model.clone(),
+            req.trust_workspace,
+            req.personality.as_ref(),
+            req.requests_file.as_deref(),
+            req.tools.as_ref(),
+            req.bot.as_ref(),
+        )
+        .await?;
+        let id = session.id.clone();
+        if guard.len() >= SESSION_CACHE {
+            if let Some((_, evicted)) = guard.pop_front() {
+                self.retire_if_last(&evicted.root, &guard);
+            }
+        }
+        guard.push_back((key, session));
+        Ok(id)
+    }
+}
+
+/// The cache key a turn's session lives under. Personality turns reuse the
+/// role's warm process; chat turns reuse their chat's.
+fn session_key(req: &TurnRequest, root: &Path) -> String {
+    match &req.personality {
+        Some(profile) => format!(
+            "personality:{}:{}:{}:{}",
+            req.chat_id,
+            profile.role,
+            root.display(),
+            req.model.as_deref().unwrap_or("")
+        ),
+        None => req.chat_id.clone(),
+    }
 }
 
 /// Folds one line of Nova output into UI events.
@@ -557,6 +786,10 @@ impl AgentBackend for NovaAgent {
             let turn_started = std::time::Instant::now();
             let system_prompt = req.system_prompt();
             let slash = req.prompt.trim_start().starts_with('/');
+            let key = req
+                .workspace
+                .as_ref()
+                .map(|workspace| session_key(&req, workspace.root()));
             let pid = req.turn_id;
             let prompt = json!({ "type": "prompt", "id": pid, "content": req.prompt });
             if prompt.to_string().len() + 1 > MAX_PROMPT_FRAME {
@@ -597,16 +830,7 @@ impl AgentBackend for NovaAgent {
             // Chat turns reuse their chat's session. Personality turns reuse the
             // role's warm process — the conversation is reset below, so each
             // stage still starts with a clean context but pays no boot.
-            let key = match &req.personality {
-                Some(profile) => format!(
-                    "personality:{}:{}:{}:{}",
-                    req.chat_id,
-                    profile.role,
-                    root.display(),
-                    req.model.as_deref().unwrap_or("")
-                ),
-                None => req.chat_id.clone(),
-            };
+            let key = key.expect("the workspace was checked above");
             let previous = guard
                 .iter()
                 .position(|(id, _)| id == &key)
@@ -620,7 +844,7 @@ impl AgentBackend for NovaAgent {
                         && session.requests_file == req.requests_file
                 });
             let previous = if let Some(mut session) = previous {
-                matches!(session.child.try_wait(), Ok(None)).then_some(session)
+                session.alive().then_some(session)
             } else {
                 None
             };
@@ -641,7 +865,7 @@ impl AgentBackend for NovaAgent {
                         && candidate.system_prompt == system_prompt
                         && candidate.tools_file == tools_file
                         && candidate.requests_file == req.requests_file
-                        && matches!(candidate.child.try_wait(), Ok(None))
+                        && candidate.alive()
                     {
                         previous = Some(candidate);
                     }
@@ -651,7 +875,11 @@ impl AgentBackend for NovaAgent {
             // clear it; a wedged or rejected reset falls back to a fresh spawn.
             let mut reused = None;
             if let Some(mut session) = previous {
-                if req.personality.is_none() || reset_conversation(&mut session).await {
+                // A bot keeps its conversation across turns; crew roles start clean.
+                if req.personality.is_none()
+                    || req.bot.is_some()
+                    || reset_conversation(&mut session).await
+                {
                     reused = Some(session);
                 }
             }
@@ -665,7 +893,8 @@ impl AgentBackend for NovaAgent {
                     let session = tokio::select! {
                         _ = cancel.cancelled() => return Ok(FinishReason::Cancelled),
                         session = Session::spawn(&root, req.model.clone(), req.trust_workspace,
-                            req.personality.as_ref(), req.requests_file.as_deref(), req.tools.as_ref()) => session?,
+                            req.personality.as_ref(), req.requests_file.as_deref(), req.tools.as_ref(),
+                            req.bot.as_ref()) => session?,
                     };
                     let _ = sink.send(AgentEvent::Notice {
                         level: "info".to_string(),
@@ -697,6 +926,7 @@ impl AgentBackend for NovaAgent {
                 *input = Some(ActiveInput {
                     turn_id: pid.clone(),
                     stdin: session.stdin.clone(),
+                    replies: session.replies.clone(),
                     steer: session.supports_steer.then_some(steer),
                 });
             }
@@ -711,7 +941,7 @@ impl AgentBackend for NovaAgent {
             // session that leaves the cache may have been the workspace's
             // last one — its managed entry goes with it.
             *self.input.lock().await = None;
-            if outcome.is_ok() && matches!(session.child.try_wait(), Ok(None)) {
+            if outcome.is_ok() && session.alive() {
                 if guard.len() >= SESSION_CACHE {
                     if let Some((_, evicted)) = guard.pop_front() {
                         self.retire_if_last(&evicted.root, &guard);
@@ -840,6 +1070,7 @@ impl AgentBackend for NovaAgent {
                 None,
                 req.requests_file.as_deref(),
                 req.tools.as_ref(),
+                None,
             )
             .await?;
             if guard.len() >= SESSION_CACHE {
@@ -890,7 +1121,9 @@ async fn drive(
                     false
                 }).await;
                 if !matches!(finished, Ok(true)) {
-                    let _ = session.child.kill().await;
+                    if let Some(child) = session.child.as_mut() {
+                        let _ = child.kill().await;
+                    }
                 }
                 return Ok(FinishReason::Cancelled);
             }
@@ -898,6 +1131,9 @@ async fn drive(
                 let Some(line) = line else {
                     return Err(AppError::Agent("nova exited during the turn".into()));
                 };
+                if route_reply(&session.replies, &line) {
+                    continue;
+                }
                 if let Some(frame) = pending.as_ref().and_then(|_| serde_json::from_str::<Value>(&line).ok()) {
                     if frame["type"] == "steer_result" && frame["request_id"] == pid
                         && pending.as_ref().is_some_and(|(id, _)| frame["id"] == id.as_str())
@@ -1189,6 +1425,7 @@ mod tests {
             trust_workspace: true,
             requests_file: None,
             tools: None,
+            bot: None,
             prompt: "Reply with exactly the word: pong".to_string(),
             workspace: Some(WorkspaceGuard::new(std::env::temp_dir()).expect("temp dir")),
         };

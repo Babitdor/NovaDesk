@@ -2594,14 +2594,15 @@ dependencies = [
 
 [[package]]
 name = "nova-tools"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "novacode-desktop"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
+ "chrono",
  "flate2",
  "futures-util",
  "hkdf",

@@ -40,7 +40,7 @@ impl Drop for TempFile {
 }
 
 /// Write one file in the temp folder, readable only by this user.
-fn temp_file(prefix: &str, suffix: &str, body: &[u8]) -> Result<TempFile, AppError> {
+pub(crate) fn temp_file(prefix: &str, suffix: &str, body: &[u8]) -> Result<TempFile, AppError> {
     let path = std::env::temp_dir().join(format!("nova-{prefix}-{}{suffix}", uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

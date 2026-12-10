@@ -7,7 +7,7 @@ members = ["shim"]
 
 [package]
 name = "novacode-desktop"
-version = "0.16.0"
+version = "0.17.0"
 description = "Nova Desktop — a Tauri shell for a desktop coding agent"
 edition = "2021"
 # 1.90 is tauri-plugin-updater's floor: the crate uses APIs stabilized there.
@@ -55,6 +55,9 @@ tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "process", "sync", "time", "io-util", "macros", "fs", "net"] }
 tokio-util = "0.7"
+# Bot routines run at a local wall-clock time. Already in the lock through
+# Tauri, so this adds no new crate to the build.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # On-device speech-to-text. The "onnx" feature pulls ort, ndarray and rustfft;
 # "whisper-cpp" pulls whisper-rs, which compiles whisper.cpp with CMake and
 # generates the bindings with bindgen, so every build machine (CI included)

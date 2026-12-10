@@ -187,7 +187,10 @@ fn post(target: &Target, token: &str, harness: &str, body: &str) -> Result<Strin
             target.host, target.port
         )
     })?;
-    let wait = if body.contains("tools/call") && body.contains("ask_user") {
+    // Connected-app calls from a bot (COMPOSIO_*) can wait on an approval card.
+    let wait = if body.contains("tools/call")
+        && (body.contains("ask_user") || body.contains("COMPOSIO_"))
+    {
         QUESTION_TIMEOUT
     } else {
         REPLY_TIMEOUT
