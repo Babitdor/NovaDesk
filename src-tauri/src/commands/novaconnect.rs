@@ -14,6 +14,12 @@ fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
         .map_err(|err| AppError::Io(err.to_string()))
 }
 
+/// A task needs you or is done: tells the paired phones (see relay::notify).
+#[tauri::command]
+pub fn novaconnect_notify(title: String, body: String, item: String, app: AppHandle) {
+    crate::tools::relay::notify(&app, &title, &body, "desk", &item);
+}
+
 #[tauri::command]
 pub fn novaconnect_status(state: State<'_, AppState>) -> Status {
     state.novaconnect.status()

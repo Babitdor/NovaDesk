@@ -236,6 +236,31 @@ pub struct Device {
     pub platform: String,
     pub key: String,
     pub added: u64,
+    /// Where this phone wants notifications, once it asked (push_register).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<Push>,
+}
+
+/// An Expo push token, and the phone's own id for this computer, echoed back
+/// so a tapped notification opens the right one.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Push {
+    pub token: String,
+    pub computer: String,
+}
+
+const EXPO_PUSH: &str = "https://exp.host/--/api/v2/push/send";
+
+fn push_token(token: &str) -> bool {
+    token
+        .strip_prefix("ExponentPushToken[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|inner| {
+            (8..=200).contains(&inner.len())
+                && inner
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -680,6 +705,7 @@ impl Host {
                     platform,
                     key: key.to_owned(),
                     added,
+                    push: None,
                 },
             );
             let _ = save_state(&self.path, &data);
@@ -714,6 +740,30 @@ impl Host {
         Some(key)
     }
 
+    /// A phone's push token, kept with its pairing: unpairing the phone ends
+    /// its notifications too. A null token turns them off.
+    fn register_push(&self, device: &str, rpc: &Value) -> Value {
+        let args = &rpc["params"]["arguments"];
+        let token = args["token"].as_str().unwrap_or_default();
+        let computer = args["computer"].as_str().unwrap_or_default();
+        let (text, error) = if !token.is_empty()
+            && (!push_token(token) || computer.is_empty() || computer.len() > 200)
+        {
+            (json!("That is not a push token.").to_string(), true)
+        } else {
+            let mut data = self.data.lock().expect("relay state");
+            if let Some(entry) = data.devices.get_mut(device) {
+                entry.push = (!token.is_empty()).then(|| Push {
+                    token: token.into(),
+                    computer: computer.into(),
+                });
+                let _ = save_state(&self.path, &data);
+            }
+            (json!({ "ok": true }).to_string(), false)
+        };
+        json!({ "jsonrpc": "2.0", "id": rpc["id"], "result": { "content": [{ "type": "text", "text": text }], "isError": error } })
+    }
+
     async fn message(self: Arc<Self>, frame: Value) {
         let (Some(device), Some(sealed)) = (frame["from"].as_str(), frame["box"].as_str()) else {
             return;
@@ -732,7 +782,12 @@ impl Host {
         else {
             return; // forged, stale or replayed: dropped
         };
-        let response = (self.call)(rpc).await;
+        let response = if rpc["method"] == "tools/call" && rpc["params"]["name"] == "push_register"
+        {
+            self.register_push(device, &rpc)
+        } else {
+            (self.call)(rpc).await
+        };
         self.send(json!({ "t": "msg", "to": device, "box": seal(&key, "h2d", json!({ "rpc": response })) }));
     }
 }
@@ -748,6 +803,49 @@ fn state_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
         .app_data_dir()
         .map_err(|err| AppError::Tools(err.to_string()))?
         .join(STATE_FILE))
+}
+
+/// Tells the phones that asked, through Expo's push service: only the event,
+/// a task or bot name and where to open leave the encrypted link. Nothing is
+/// sent while the window has focus: you are already here.
+pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, tab: &str, item: &str) {
+    use tauri::Manager;
+    let here = app
+        .get_webview_window(crate::tools::dispatch::MAIN)
+        .and_then(|window| window.is_focused().ok())
+        .unwrap_or(false);
+    let Some(host) = RUNNING.lock().expect("relay").clone().filter(|_| !here) else {
+        return;
+    };
+    let clip = |text: &str| text.chars().take(120).collect::<String>();
+    let messages: Vec<Value> = host
+        .data
+        .lock()
+        .expect("relay state")
+        .devices
+        .values()
+        .filter_map(|device| device.push.as_ref())
+        .map(|push| {
+            json!({
+                "to": push.token, "title": clip(title), "body": clip(body),
+                "sound": "default", "priority": "high", "channelId": "nova",
+                "data": { "computer": push.computer, "tab": tab, "item": item },
+            })
+        })
+        .collect();
+    if messages.is_empty() {
+        return;
+    }
+    // ponytail: fire and forget; a phone that uninstalled the app keeps its token until it is unpaired.
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::http::post_for_bytes(
+            EXPO_PUSH,
+            None,
+            &Value::Array(messages).to_string(),
+            64 * 1024,
+        )
+        .await;
+    });
 }
 
 fn computer_name() -> String {
@@ -882,6 +980,16 @@ mod tests {
 
     fn range(from: u8) -> [u8; 32] {
         std::array::from_fn(|i| from + i as u8)
+    }
+
+    #[test]
+    fn only_expo_push_tokens_are_kept() {
+        assert!(push_token("ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"));
+        assert!(!push_token("ExponentPushToken[]"));
+        assert!(!push_token(
+            "https://evil.example/ExponentPushToken[aaaaaaaaaa]"
+        ));
+        assert!(!push_token("ExponentPushToken[aaaa aaaa aa]"));
     }
 
     #[test]

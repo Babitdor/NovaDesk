@@ -78,8 +78,23 @@ impl Trigger {
 
 /// Appends an entry and shows it on the page.
 pub fn record(bots: &BotsState, bot: &Bot, entry: Entry) {
+    if let Entry::Card { card } = &entry {
+        let title = match card["type"].as_str() {
+            Some("approval") => "Approval needed",
+            Some("connect") => "Connect an app",
+            _ => "Question for you",
+        };
+        tell_phones(bots, bot, title);
+    }
     let _ = bots.store().append(&bot.id, bot.generation, &entry);
     emit(bots, json!({ "botId": bot.id, "entry": entry }));
+}
+
+/// The phones hear what needs the owner, with the bot's name (relay::notify).
+fn tell_phones(bots: &BotsState, bot: &Bot, title: &str) {
+    if let Some(app) = bots.app() {
+        crate::tools::relay::notify(&app, title, &bot.name, "bots", &bot.id);
+    }
 }
 
 pub fn emit(bots: &BotsState, payload: serde_json::Value) {
@@ -229,6 +244,21 @@ async fn run_turn(bots: &BotsState, bot_id: &str, trigger: Trigger) {
     bots.finish(bot_id, &turn_id);
     state.tools.finish_scope(&turn_id);
     let _ = sink.send(AgentEvent::TurnFinished { reason });
+    // The owner asked or a routine ran: they hear when it is done. A call is
+    // heard already; bots talking to each other are not news.
+    let done = match (&trigger, reason) {
+        (Trigger::User { .. }, FinishReason::Completed) => Some(format!("{} replied", bot.name)),
+        (Trigger::Routine { name, .. }, FinishReason::Completed) => {
+            Some(format!("Routine done: {name}"))
+        }
+        (Trigger::User { .. } | Trigger::Routine { .. }, FinishReason::Failed) => {
+            Some(format!("{} could not finish", bot.name))
+        }
+        _ => None,
+    };
+    if let Some(title) = done {
+        tell_phones(bots, &bot, &title);
+    }
     // A session id that no longer resumes fails at boot every time; start the
     // next turn fresh instead of failing forever.
     if reason == FinishReason::Failed && resumed && !bots.saw_session(&turn_id) {
@@ -389,7 +419,16 @@ fn sink(bots: BotsState, bot: Bot, turn: String) -> Channel<AgentEvent> {
         {
             return Ok(());
         }
-        if matches!(event, AgentEvent::ApprovalRequired { .. }) {
+        if let AgentEvent::ApprovalRequired { kind, .. } = &event {
+            tell_phones(
+                &bots,
+                &bot,
+                if kind == "question" {
+                    "Question for you"
+                } else {
+                    "Approval needed"
+                },
+            );
             bots.note_interrupt(&bot.id, &event);
         }
         if super::store::persisted(&event) {

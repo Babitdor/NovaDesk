@@ -284,6 +284,7 @@ pub fn run() {
         commands::agent::prewarm_nova,
         commands::usage::harness_usage,
         commands::novaconnect::novaconnect_status,
+        commands::novaconnect::novaconnect_notify,
         commands::novaconnect::novaconnect_set_enabled,
         commands::novaconnect::novaconnect_pair,
         commands::novaconnect::novaconnect_cancel_pairing,

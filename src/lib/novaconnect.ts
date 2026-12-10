@@ -21,6 +21,7 @@ export type NovaConnectSnapshot = {
   taskId: string; title: string; state: 'idle' | 'running'; agent: string; lastReply: string; waiting: boolean
 }
 
+export const notifyPhones = (title: string, body: string, item: string) => invoke('novaconnect_notify', { title, body, item }).catch(() => {})
 export const novaConnectStatus = () => invoke<NovaConnectStatus>('novaconnect_status')
 export const setNovaConnect = (enabled: boolean, port?: number) => invoke<NovaConnectStatus>('novaconnect_set_enabled', { enabled, port })
 export const pairNovaConnect = () => invoke<NovaConnectStatus>('novaconnect_pair')

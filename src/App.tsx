@@ -29,7 +29,7 @@ import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type Co
 import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
 import { transcriptMarkdown } from './lib/transcript'
 import { tallyByAgent } from './lib/usage'
-import { lastReply, publishNovaConnect } from './lib/novaconnect'
+import { lastReply, notifyPhones, publishNovaConnect } from './lib/novaconnect'
 import {
   CREW, addressedCrew, crewPrompt, parseRetry, speakerName, systemPrompt, teamOrder,
   type CrewMode, type CrewRole, type CrewSpeaker, type Handoff,
@@ -139,6 +139,24 @@ export default function App() {
   /// What the once-registered window listeners read: the current task list and
   /// the launcher's facts, refreshed after every render.
   const chatsRef = useRef<Chat[]>([])
+  // Paired phones hear when a task needs you or is done (only while this window is not in front).
+  // An approval waits a moment first: one the approval mode answers itself never buzzes the phone.
+  const phoneWaits = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const tellPhones = (chatId: string, event: AgentEvent, finishes = true) => {
+    const send = (title: string) => void notifyPhones(title, chatsRef.current.find((chat) => chat.id === chatId)?.title || 'NovaDesk', chatId)
+    if (event.type === 'approvalResolved') {
+      clearTimeout(phoneWaits.current.get(event.interruptId))
+      phoneWaits.current.delete(event.interruptId)
+    } else if (event.type === 'approvalRequired') {
+      const title = event.kind === 'question' ? 'Question for you' : event.kind === 'plan' ? 'Plan ready for review' : 'Approval needed'
+      phoneWaits.current.set(event.interruptId, setTimeout(() => {
+        phoneWaits.current.delete(event.interruptId)
+        send(title)
+      }, 2000))
+    } else if (event.type === 'turnFinished' && finishes && event.reason !== 'cancelled') {
+      send(event.reason === 'completed' ? 'Task finished' : 'Task failed')
+    }
+  }
   const activeIdRef = useRef('')
   const launcherState = useRef<() => { workspace: string; model: string; runs: ReturnType<typeof activeRuns> }>(
     () => ({ workspace: '', model: '', runs: [] }))
@@ -596,6 +614,7 @@ export default function App() {
         bridgeRef.current(event)
       }
       speech.accept(event)
+      tellPhones(chatId, event)
       if (event.type !== 'notice') setChats((previous) => routeEvent(previous, chatId, event))
     }).catch((err) => {
       finish()
@@ -644,6 +663,7 @@ export default function App() {
       else if (event.type === 'approvalResolved') {
         setInterrupts((queue) => queue.filter((request) => request.turnId !== turnId || request.interruptId !== event.interruptId))
       } else if (event.type === 'wakeupRequested' || event.type === 'threadMessage') bridgeRef.current(event)
+      tellPhones(chatId, event)
       setChats((previous) => routeEvent(previous, chatId, event))
     }).catch((err) => {
       settle('failed')
@@ -874,6 +894,7 @@ export default function App() {
           if (event.type !== 'notice' || event.level !== 'info') {
             setChats((previous) => routeEvent(previous, chatId, event, speaker))
           }
+          tellPhones(chatId, event, false)
           if (event.type !== 'turnFinished' && event.type !== 'approvalRequired') arm()
           if (event.type === 'turnFinished') resolve(event.reason)
         }).catch((error) => {
