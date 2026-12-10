@@ -197,7 +197,55 @@ async fn answer(request: &Request, app: &AppHandle, state: &AppState, token: &st
 }
 
 /// One JSON-RPC call from an authenticated phone, on either transport.
+/// Client ids of sends already taken, so a phone that timed out and tries again
+/// does not send its prompt twice. Newest last.
+static TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const TAKEN_KEPT: usize = 64;
+
+/// `Some(key)` for a send that is new, `None` for one without an id; a repeat is reported by `Err`.
+fn claim(call: &Value) -> Result<Option<String>, ()> {
+    let params = &call["params"];
+    let (Some(name @ ("send_message" | "bot_send")), Some(client)) = (
+        params["name"].as_str(),
+        params["arguments"]["clientId"]
+            .as_str()
+            .filter(|c| !c.is_empty() && c.len() <= 64),
+    ) else {
+        return Ok(None);
+    };
+    let key = format!("{name}:{client}");
+    let mut taken = TAKEN.lock().expect("taken sends");
+    if taken.contains(&key) {
+        return Err(());
+    }
+    if taken.len() >= TAKEN_KEPT {
+        taken.remove(0);
+    }
+    taken.push(key.clone());
+    Ok(Some(key))
+}
+
+/// One JSON-RPC call from a paired phone.
 pub async fn call(call: &Value, app: &AppHandle, state: &AppState) -> Value {
+    let key = match claim(call) {
+        Ok(key) => key,
+        Err(()) => {
+            let id = call.get("id").cloned().unwrap_or(Value::Null);
+            return result_body(
+                id,
+                tool_content(json!({ "started": false, "duplicate": true }), false),
+            );
+        }
+    };
+    let reply = reply(call, app, state).await;
+    if let Some(key) = key.filter(|_| reply["result"]["isError"] == true) {
+        // It did not go through: a retry is a real one.
+        TAKEN.lock().expect("taken sends").retain(|k| *k != key);
+    }
+    reply
+}
+
+async fn reply(call: &Value, app: &AppHandle, state: &AppState) -> Value {
     let id = call.get("id").cloned().unwrap_or(Value::Null);
     match call["method"].as_str() {
         Some("initialize") => result_body(
@@ -389,6 +437,25 @@ async fn respond_approval(state: &AppState, arguments: &Value) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_send_is_taken_once() {
+        let send = |client: &str| json!({ "params": { "name": "send_message", "arguments": { "clientId": client } } });
+        assert!(matches!(claim(&send("abc-1")), Ok(Some(_))));
+        assert!(
+            claim(&send("abc-1")).is_err(),
+            "the same attempt again is dropped"
+        );
+        assert!(matches!(claim(&send("abc-2")), Ok(Some(_))));
+        let plain = json!({ "params": { "name": "send_message", "arguments": {} } });
+        assert!(matches!(claim(&plain), Ok(None)), "no id: always sent");
+        let other =
+            json!({ "params": { "name": "read_task", "arguments": { "clientId": "abc-1" } } });
+        assert!(
+            matches!(claim(&other), Ok(None)),
+            "only sends are deduplicated"
+        );
+    }
 
     #[test]
     fn a_saved_token_survives_and_a_renewal_replaces_it() {
