@@ -134,6 +134,8 @@ export function ScreenTab({ bot }: { bot: Bot }) {
       const next = action === 'start' || action === 'reset'
         ? await invoke<ScreenStatus>('bot_computer', { id: bot.id, action: 'start' })
         : await invoke<ScreenStatus>('bot_screen', { id: bot.id, action, input })
+      // Nova answers a refused start with only an error; showing "off" again hid it.
+      if (!next.phase && next.error) throw new Error(next.error)
       setStatus(next)
       setFailure(null)
     } catch (error) {
