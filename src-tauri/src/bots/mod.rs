@@ -289,6 +289,18 @@ impl BotsState {
         {
             pending.remove(bot_id);
         }
+        drop(pending);
+        if result.is_ok() {
+            // Whoever answered (this window or a phone), every view closes the prompt.
+            runner::emit(
+                self,
+                serde_json::json!({
+                    "botId": bot_id,
+                    "turnId": "",
+                    "event": crate::events::AgentEvent::ApprovalResolved { interrupt_id: interrupt },
+                }),
+            );
+        }
         result
     }
 
