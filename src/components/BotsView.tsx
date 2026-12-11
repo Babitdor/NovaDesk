@@ -9,6 +9,7 @@ import type { AgentEvent } from '../lib/events'
 import { errorText } from '../lib/ipc'
 import { loadPreferences } from '../lib/settings'
 import { playbackSnapshot, speakReply, stopSpeaking, subscribePlayback } from '../lib/speak'
+import { MIN_SPEECH_MS, startVad, stepVad, type Vad } from '../lib/vad'
 import { MicRecorder, voiceTranscribe, voiceTranscribeService } from '../lib/voice'
 import { BOT_COLORS, BotAvatar, PICKER_SHAPES } from './BotAvatar'
 import { AppsTab, MembersCard, MemoryTab, SkillsTab, TasksTab, VoiceCard } from './BotPanels'
@@ -375,9 +376,12 @@ function BotComposer({ bot, running, call, onCall, onSend, onStop }: {
   )
 }
 
-/// A voice call: Talk records one turn (sent by Send, or after 30 seconds),
-/// the bot answers briefly, and the answer is read aloud in its voice. Ending
-/// the call (or leaving the bot) drops the microphone and the audio.
+/// A voice call, like a phone call: it listens on its own, sends what you said
+/// when you stop talking, waits while the bot works, reads the answer aloud in
+/// its voice, and listens again. Mute pauses the listening, "Send now" ends a
+/// turn early. After an error it stops listening until you press the button, so
+/// a missing speech model is one message, not a loop. Ending the call (or leaving
+/// the bot) drops the microphone and the audio.
 function CallBar({ bot, running, onSend, onEnd, onError }: {
   bot: Bot; running: boolean; onSend: (text: string) => void; onEnd: () => void; onError: (text: string) => void
 }) {
@@ -385,6 +389,13 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
   const limit = useRef<number | null>(null)
   const [voice, setVoice] = useState<'idle' | 'opening' | 'recording' | 'transcribing'>('idle')
   const voiceRef = useRef(voice)
+  const [muted, setMuted] = useState(false)
+  // A turn is on its way to the bot: the call does not listen until the bot has answered.
+  const [waiting, setWaiting] = useState(false)
+  const [hearing, setHearing] = useState(false)
+  const vad = useRef<Vad>(startVad())
+  const blocked = useRef(false)
+  const [stalled, setStalled] = useState(false) // blocked, for the screen
   const [started] = useState(() => Date.now())
   const [now, setNow] = useState(started)
   const playback = useSyncExternalStore(subscribePlayback, playbackSnapshot)
@@ -399,6 +410,23 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
       stopSpeaking()
     }
   }, [])
+  // The microphone's level, every 80 ms: when the user stops talking, the turn is sent.
+  const listen = (level: number) => {
+    if (voiceRef.current !== 'recording') return
+    const step = stepVad(vad.current, level > 0 ? 20 * Math.log10(level / 3) : -160, 80)
+    vad.current = step.vad
+    setHearing(step.vad.speaking && step.vad.quietMs === 0)
+    if (!step.done) return
+    if (step.spoke) void talk()
+    else stopListening() // nothing worth sending: the effect below listens again
+  }
+  const stopListening = () => {
+    if (limit.current !== null) window.clearTimeout(limit.current)
+    limit.current = null
+    mic.current?.cancel()
+    voiceRef.current = 'idle'
+    setVoice('idle')
+  }
   const talk = async () => {
     const settings = loadPreferences().voice
     try {
@@ -406,10 +434,12 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
         stopSpeaking()
         voiceRef.current = 'opening'
         setVoice('opening')
-        await (mic.current ??= new MicRecorder()).start(settings.microphone)
+        vad.current = startVad()
+        setHearing(false)
+        await (mic.current ??= new MicRecorder()).start(settings.microphone, listen)
         voiceRef.current = 'recording'
         setVoice('recording')
-        limit.current = window.setTimeout(() => void talk(), 30_000)
+        limit.current = window.setTimeout(() => (vad.current.spokeMs >= MIN_SPEECH_MS ? void talk() : stopListening()), 30_000)
         return
       }
       if (voiceRef.current !== 'recording' || !mic.current) return
@@ -425,23 +455,50 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
       const result = settings.destination === 'service' && profile
         ? await voiceTranscribeService({ profile, ...audio })
         : await voiceTranscribe({ modelId: settings.model, ...audio })
-      if (result.text.trim()) onSend(result.text.trim())
-      else onError('Nothing was heard. Try again a little closer to the microphone.')
+      if (result.text.trim()) {
+        setWaiting(true)
+        onSend(result.text.trim())
+      } else {
+        onError('Nothing was heard. Try again a little closer to the microphone.')
+      }
     } catch (error) {
       mic.current?.cancel()
+      blocked.current = true
+      setStalled(true)
       onError(errorText(error))
     }
     voiceRef.current = 'idle'
     setVoice('idle')
   }
   const speaking = playback.status === 'playing' || playback.status === 'loading'
+  const listening = !muted && !off && !running && !speaking && !waiting
+  // The bot answered, or stayed silent: the call is the user's again.
+  const seen = useRef(false)
+  useEffect(() => {
+    if (!waiting) { seen.current = false; return }
+    if (running || speaking) seen.current = true
+    else if (seen.current) setWaiting(false)
+  }, [waiting, running, speaking])
+  useEffect(() => {
+    if (!waiting) return
+    const timer = window.setTimeout(() => setWaiting(false), 120_000)
+    return () => window.clearTimeout(timer)
+  }, [waiting])
+  // Listen whenever it is the user's turn; stop, and drop what was heard, when it is not.
+  useEffect(() => {
+    if (listening && !blocked.current && voice === 'idle') void talk()
+    else if (!listening && voice === 'recording') stopListening()
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [listening, voice, stalled])
   const status = off ? 'Speech-to-text is off. Turn it on in Settings, Voice.'
     : voice === 'opening' ? 'Opening the microphone… allow it if Windows asks.'
-    : voice === 'recording' ? 'Listening. Select Send when you are done.'
+    : voice === 'recording' ? (hearing ? 'Hearing you…' : 'Listening…')
     : voice === 'transcribing' ? 'Transcribing…'
-    : running ? 'Thinking…'
+    : running || waiting ? 'Thinking…'
     : speaking ? 'Speaking'
-    : 'Select Talk, then speak.'
+    : muted ? 'Muted'
+    : stalled ? 'Select Listen to start again.'
+    : 'Listening…'
   const seconds = Math.floor((now - started) / 1000)
   return (
     <div className="bots-call" role="region" aria-label={`Call with ${bot.name}`} data-state={voice === 'idle' ? (speaking ? 'speaking' : running ? 'thinking' : 'idle') : voice}>
@@ -451,8 +508,9 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
         <span aria-live="polite">{status}</span>
       </span>
       {speaking && <button type="button" className="ghost" onClick={stopSpeaking}>Skip</button>}
-      <button type="button" className="primary" disabled={off || voice === 'opening' || voice === 'transcribing' || (running && voice === 'idle')}
-        aria-pressed={voice === 'recording'} onClick={() => void talk()}>{voice === 'recording' ? 'Send' : 'Talk'}</button>
+      {voice === 'recording' && hearing && <button type="button" className="primary" onClick={() => void talk()}>Send now</button>}
+      <button type="button" className="ghost" disabled={off} aria-pressed={muted}
+        onClick={() => { blocked.current = false; setStalled(false); if (!stalled) setMuted((on) => !on) }}>{muted ? 'Unmute' : stalled ? 'Listen' : 'Mute'}</button>
       <button type="button" className="ghost bots-call-end" onClick={onEnd}>End call</button>
     </div>
   )
