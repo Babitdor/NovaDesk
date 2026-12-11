@@ -10,7 +10,7 @@ export type Bot = {
   id: string; name: string; label: string; description: string; instructions: string
   avatarShape: string; avatarColor: string; model: string | null; sessionId: string | null
   generation: number; kind: 'agent' | 'room'; members: string[]; primary: boolean
-  voice: string | null; voiceSpeed: number | null; createdAt: number
+  voice: string | null; voiceSpeed: number | null; autoApprove: boolean; createdAt: number
 }
 export type RoutineSpec =
   | { kind: 'once' }

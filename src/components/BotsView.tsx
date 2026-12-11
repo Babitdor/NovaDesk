@@ -120,6 +120,13 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
                 <BotAvatar shape={bot.avatarShape} color={bot.avatarColor} size={18} />
                 {bot.name}{bot.label && <small>{bot.label}</small>}
               </span>
+              {bot.kind === 'agent' && (
+                <button type="button" className="ghost" aria-pressed={bot.autoApprove}
+                  title="Allow this bot's tool, plan and app requests without asking. Its questions still wait for you, and tools you blocked stay blocked."
+                  onClick={() => void act(invoke('bot_save', { draft: { ...bot, autoApprove: !bot.autoApprove, room: false } }).then(() => reload()))}>
+                  Auto-approve: {bot.autoApprove ? 'on' : 'off'}
+                </button>
+              )}
               <span>{running ? 'Working' : bot.kind === 'room' ? `${bot.members.length} members` : 'Idle'}</span>
             </header>
             <ChatLog key={`${bot.id}-${bot.generation}`} items={view.items} busy={running}

@@ -377,6 +377,10 @@ impl BotsState {
         let Some(bot) = self.store().bot(bot_id) else {
             return "skipped".into();
         };
+        // A tool the owner blocked never gets here; this only skips the question.
+        if bot.auto_approve {
+            return "allow".into();
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let (reply, answer) = oneshot::channel();
         self.inner

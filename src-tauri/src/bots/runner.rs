@@ -419,7 +419,26 @@ fn sink(bots: BotsState, bot: Bot, turn: String) -> Channel<AgentEvent> {
         {
             return Ok(());
         }
-        if let AgentEvent::ApprovalRequired { kind, .. } = &event {
+        if let AgentEvent::ApprovalRequired {
+            kind, interrupt_id, ..
+        } = &event
+        {
+            // Auto-approve: answered here, so no card, no notification and nothing stored.
+            if kind != "question" && bots.store().bot(&bot.id).is_some_and(|b| b.auto_approve) {
+                let (bots, id, interrupt) = (bots.clone(), bot.id.clone(), interrupt_id.clone());
+                let reply = if kind == "plan" {
+                    crate::events::InterruptReply::Plan {
+                        approve: true,
+                        feedback: None,
+                    }
+                } else {
+                    crate::events::InterruptReply::Tool { approve: true }
+                };
+                tauri::async_runtime::spawn(async move {
+                    let _ = bots.respond(&id, interrupt, reply).await;
+                });
+                return Ok(());
+            }
             tell_phones(
                 &bots,
                 &bot,

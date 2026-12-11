@@ -55,6 +55,9 @@ pub struct Bot {
     pub voice: Option<String>,
     /// 0.5 to 2; None uses the owner's speech settings.
     pub voice_speed: Option<f32>,
+    /// Tool and plan approvals, and app approval cards, are allowed without asking.
+    /// Questions still wait for the owner, and a tool the owner blocked stays blocked.
+    pub auto_approve: bool,
     pub created_at: u64,
 }
 
@@ -282,6 +285,12 @@ pub fn now_ms() -> u64 {
 mod tests {
     use super::*;
     use crate::testtmp::TempDir;
+
+    #[test]
+    fn a_bot_saved_before_auto_approve_loads_with_it_off() {
+        let bot: Bot = serde_json::from_str(r#"{"id":"b1","name":"Amy"}"#).unwrap();
+        assert!(!bot.auto_approve);
+    }
 
     #[test]
     fn index_and_rows_round_trip() {

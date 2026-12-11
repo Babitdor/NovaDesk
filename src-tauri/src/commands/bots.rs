@@ -61,6 +61,8 @@ pub struct BotDraft {
     primary: bool,
     voice: Option<String>,
     voice_speed: Option<f32>,
+    /// None keeps what is saved: an older client does not send it.
+    auto_approve: Option<bool>,
     #[serde(default)]
     members: Vec<String>,
     #[serde(default)]
@@ -120,6 +122,9 @@ pub fn bot_save(draft: BotDraft, state: State<'_, AppState>) -> Result<Bot, AppE
         bot.primary = draft.primary && bot.kind == BotKind::Agent;
         bot.voice = draft.voice.clone().filter(|voice| !voice.is_empty());
         bot.voice_speed = draft.voice_speed.map(|speed| speed.clamp(0.5, 2.0));
+        if let Some(auto) = draft.auto_approve {
+            bot.auto_approve = auto;
+        }
         if bot.kind == BotKind::Room {
             bot.members = draft.members.clone();
         }
