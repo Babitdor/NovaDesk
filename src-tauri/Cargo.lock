@@ -2876,11 +2876,11 @@ dependencies = [
 
 [[package]]
 name = "nova-tools"
-version = "0.22.0"
+version = "0.23.0"
 
 [[package]]
 name = "novacode-desktop"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
