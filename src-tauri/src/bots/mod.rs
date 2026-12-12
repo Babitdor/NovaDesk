@@ -5,6 +5,7 @@
 //! Hermes.
 
 pub mod composio;
+pub mod hooks;
 pub mod phone;
 pub mod prompt;
 pub mod routines;
@@ -15,6 +16,7 @@ pub mod tools;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -27,12 +29,16 @@ use crate::agent::nova::NovaAgent;
 use crate::agent::AgentBackend;
 use crate::error::AppError;
 use runner::Trigger;
-use store::{now_ms, Entry, Store};
+use store::{now_ms, Entry, Routine, Run, Store, MAX_RUNS, REPORT_CHARS};
 
 /// The tool-scope role that marks a bot's session.
 pub const BOT_ROLE: &str = "bot";
 /// ponytail: at most three bot turns run at once; make it a setting if users want more.
 const CONCURRENT_TURNS: usize = 3;
+/// A routine overdue by more than this was missed (the app was closed), not late.
+const LATE: Duration = Duration::from_secs(12 * 3600);
+/// A goal that is not done after this many turns stops, so a bot that cannot get there does not loop for ever.
+const MAX_GOAL_TURNS: u32 = 12;
 /// How long an approval card waits for the owner.
 const APPROVAL_WAIT: Duration = Duration::from_secs(30 * 60);
 
@@ -75,6 +81,8 @@ struct Inner {
     silent: Mutex<HashSet<String>>,
     /// Turns whose Nova process reported a session.
     sessions: Mutex<HashSet<String>>,
+    /// What each turn last said, or why it failed: a run's report.
+    said: Mutex<HashMap<String, String>>,
     /// Nova's own pending interrupt, by bot: the view asks for it again
     /// whenever it shows the bot, as it only hears the live event once.
     interrupts: Mutex<HashMap<String, crate::events::AgentEvent>>,
@@ -82,6 +90,10 @@ struct Inner {
     slots: OnceLock<Semaphore>,
     /// Where each bot's live screen is served, once asked for.
     previews: Mutex<HashMap<String, screen::Preview>>,
+    /// Bots working toward a goal (`/goal`), with the turns spent so far.
+    goals: Mutex<HashMap<String, u32>>,
+    /// The loopback port the webhook receiver listens on; 0 until it is bound.
+    hook_port: AtomicU16,
 }
 
 #[derive(Clone, Default)]
@@ -95,12 +107,23 @@ impl BotsState {
         let _ = self.inner.store.set(Store::open(data_dir.join("bots")));
         let _ = self.inner.app.set(app);
         self.inner.composio.set_config_dir(config_dir);
+        tauri::async_runtime::spawn(hooks::serve(self.clone()));
         let bots = self.clone();
         tauri::async_runtime::spawn(async move {
+            // Runs the last session left unfinished died with it.
+            let _ = bots.store().write(|index| {
+                for run in index.runs.iter_mut().filter(|run| run.status == "running") {
+                    run.status = "failed".into();
+                    run.ended_at = now_ms();
+                    run.summary = "NovaDesk closed before it finished".into();
+                }
+            });
             let mut clock = tokio::time::interval(Duration::from_secs(20));
+            let mut starting = true;
             loop {
                 clock.tick().await;
-                bots.run_due_routines(now_ms() as i64);
+                bots.run_due_routines(now_ms() as i64, starting);
+                starting = false;
             }
         });
     }
@@ -182,6 +205,23 @@ impl BotsState {
             .lock()
             .expect("bot sessions mutex")
             .remove(turn);
+    }
+
+    fn note_said(&self, turn: &str, text: &str) {
+        self.inner
+            .said
+            .lock()
+            .expect("bot said mutex")
+            .insert(turn.to_owned(), text.to_owned());
+    }
+
+    fn take_said(&self, turn: &str) -> String {
+        self.inner
+            .said
+            .lock()
+            .expect("bot said mutex")
+            .remove(turn)
+            .unwrap_or_default()
     }
 
     fn note_session(&self, turn: &str) {
@@ -266,6 +306,7 @@ impl BotsState {
     }
 
     pub fn cancel(&self, bot_id: &str) -> bool {
+        self.clear_goal(bot_id);
         self.inner
             .live
             .lock()
@@ -313,9 +354,39 @@ impl BotsState {
             .lock()
             .expect("bot agents mutex")
             .remove(bot_id);
-        self.store().update_bot(bot_id, |bot| {
-            bot.generation += 1;
-            bot.session_id = None;
+        let store = self.store();
+        // Never reuse a number: an older conversation may be open again, and a
+        // later one still has its transcript.
+        let next = store.generations(bot_id).into_iter().max().unwrap_or(0);
+        store.update_bot(bot_id, |bot| {
+            let keep = store.generations(&bot.id).contains(&bot.generation);
+            bot.move_to(next.max(bot.generation) + 1, keep);
+        })?;
+        Ok(())
+    }
+
+    /// Opens another of the bot's conversations. Like a new chat it restarts
+    /// the bot's Nova process, which resumes that conversation's session.
+    pub fn open_thread(&self, bot_id: &str, generation: u32) -> Result<(), AppError> {
+        let store = self.store();
+        let bot = store
+            .bot(bot_id)
+            .ok_or_else(|| AppError::Agent("No such bot".into()))?;
+        if bot.generation == generation {
+            return Ok(());
+        }
+        if !store.generations(bot_id).contains(&generation) {
+            return Err(AppError::Agent("That conversation is gone".into()));
+        }
+        self.cancel(bot_id);
+        self.inner
+            .agents
+            .lock()
+            .expect("bot agents mutex")
+            .remove(bot_id);
+        store.update_bot(bot_id, |bot| {
+            let keep = store.generations(&bot.id).contains(&bot.generation);
+            bot.move_to(generation, keep);
         })?;
         Ok(())
     }
@@ -426,6 +497,15 @@ impl BotsState {
         decision
     }
 
+    /// Whether an approval card is still waiting for an answer (one from before a restart is not).
+    pub fn approval_pending(&self, id: &str) -> bool {
+        self.inner
+            .approvals
+            .lock()
+            .expect("bot approvals mutex")
+            .contains_key(id)
+    }
+
     pub fn answer_approval(&self, id: &str, decision: &str) -> Result<(), AppError> {
         if !matches!(decision, "allow" | "always" | "deny") {
             return Err(AppError::Agent("Answer allow, always or deny".into()));
@@ -525,40 +605,218 @@ impl BotsState {
         runner::enqueue(self, bot_id, trigger)
     }
 
-    /// Starts every enabled routine whose time has come, and moves it on.
-    fn run_due_routines(&self, now: i64) {
+    /// Starts every enabled routine whose time has come, and moves it on. A
+    /// routine overdue by more than `LATE` is recorded as missed instead, unless
+    /// it also runs at start. At `startup`, routines that run at start go too.
+    fn run_due_routines(&self, now: i64, startup: bool) {
         if !self.ready() {
             return;
         }
-        let due = self
+        let go = self
             .store()
             .write(|index| {
-                let mut due = Vec::new();
-                for routine in index
-                    .routines
-                    .iter_mut()
-                    .filter(|r| r.enabled && r.next_at <= now)
-                {
-                    due.push((
-                        routine.bot_id.clone(),
-                        routine.name.clone(),
-                        routine.prompt.clone(),
-                    ));
-                    match routines::next_after(&routine.spec, now) {
-                        Some(next) => routine.next_at = next,
-                        None => routine.enabled = false,
+                let mut go = Vec::new();
+                for routine in index.routines.iter_mut().filter(|r| r.enabled) {
+                    let verdict = routines::due(routine, now, startup, LATE.as_millis() as i64);
+                    if verdict == routines::Due::Wait {
+                        continue;
+                    }
+                    let was_due = routine.next_at <= now;
+                    if was_due {
+                        match routines::next_after(&routine.spec, now) {
+                            Some(next) => routine.next_at = next,
+                            None => routine.enabled = false,
+                        }
+                    }
+                    match verdict {
+                        routines::Due::Run(how) => go.push((routine.clone(), how)),
+                        _ => {
+                            index.runs.insert(
+                                0,
+                                Run {
+                                    id: new_id(),
+                                    routine_id: routine.id.clone(),
+                                    bot_id: routine.bot_id.clone(),
+                                    name: routine.name.clone(),
+                                    how: "schedule".into(),
+                                    status: "missed".into(),
+                                    started_at: now as u64,
+                                    ended_at: now as u64,
+                                    summary: "NovaDesk was closed when it was due".into(),
+                                },
+                            );
+                            index.runs.truncate(MAX_RUNS);
+                        }
                     }
                 }
-                due
+                go
             })
             .unwrap_or_default();
-        if due.is_empty() {
-            return;
-        }
-        for (bot_id, name, prompt) in due {
-            let _ = self.send(&bot_id, Trigger::Routine { name, prompt });
+        for (routine, how) in go {
+            if routine.check.is_empty() {
+                let _ = self.start_routine(&routine, how, "");
+                continue;
+            }
+            // A check runs first, at no AI cost; only what it prints wakes the bot.
+            let bots = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let cwd = bots.store().library(&routine.bot_id);
+                let _ = std::fs::create_dir_all(&cwd);
+                match routines::run_check(&routine.check, &cwd).await {
+                    routines::Check::Nothing => {}
+                    routines::Check::Wake(said) => {
+                        let _ = bots.start_routine(&routine, how, &said);
+                    }
+                    routines::Check::Failed(why) => {
+                        let now = now_ms();
+                        let _ = bots.store().write(|index| {
+                            index.runs.insert(
+                                0,
+                                Run {
+                                    id: new_id(),
+                                    routine_id: routine.id.clone(),
+                                    bot_id: routine.bot_id.clone(),
+                                    name: routine.name.clone(),
+                                    how: how.into(),
+                                    status: "failed".into(),
+                                    started_at: now,
+                                    ended_at: now,
+                                    summary: format!("Check failed: {why}"),
+                                },
+                            );
+                            index.runs.truncate(MAX_RUNS);
+                        });
+                        runner::emit(&bots, json!({ "roster": true }));
+                    }
+                }
+            });
         }
         // Next run times moved; the page re-reads the roster.
         runner::emit(self, json!({ "roster": true }));
+    }
+
+    /// Records a run and queues it on the routine's bot.
+    pub fn start_routine(
+        &self,
+        routine: &Routine,
+        how: &str,
+        input: &str,
+    ) -> Result<String, AppError> {
+        let run = new_id();
+        let record = Run {
+            id: run.clone(),
+            routine_id: routine.id.clone(),
+            bot_id: routine.bot_id.clone(),
+            name: routine.name.clone(),
+            how: how.into(),
+            status: "running".into(),
+            started_at: now_ms(),
+            ..Run::default()
+        };
+        self.store().write(|index| {
+            index.runs.insert(0, record);
+            index.runs.truncate(MAX_RUNS);
+        })?;
+        let previous = if routine.remember {
+            routine.last_report.clone()
+        } else {
+            String::new()
+        };
+        let sent = self.send(
+            &routine.bot_id,
+            Trigger::Routine {
+                name: routine.name.clone(),
+                prompt: routine.prompt.clone(),
+                run: run.clone(),
+                previous,
+                input: input.to_owned(),
+            },
+        );
+        if let Err(error) = &sent {
+            self.finish_run(&run, "failed", &error.to_string());
+        }
+        sent.map(|()| run)
+    }
+
+    pub fn set_goal(&self, bot_id: &str) {
+        self.inner
+            .goals
+            .lock()
+            .expect("bot goals mutex")
+            .insert(bot_id.to_owned(), 0);
+    }
+
+    pub fn clear_goal(&self, bot_id: &str) -> bool {
+        self.inner
+            .goals
+            .lock()
+            .expect("bot goals mutex")
+            .remove(bot_id)
+            .is_some()
+    }
+
+    /// Counts a finished turn toward the bot's goal: None without one.
+    fn goal_turn(&self, bot_id: &str) -> Option<u32> {
+        self.inner
+            .goals
+            .lock()
+            .expect("bot goals mutex")
+            .get_mut(bot_id)
+            .map(|turns| {
+                *turns += 1;
+                *turns
+            })
+    }
+
+    pub fn goals(&self) -> Vec<String> {
+        self.inner
+            .goals
+            .lock()
+            .expect("bot goals mutex")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    pub fn hook_port(&self) -> u16 {
+        self.inner.hook_port.load(Ordering::Relaxed)
+    }
+
+    /// Closes a run. A routine that remembers keeps what an ok run reported.
+    pub(super) fn finish_run(&self, run: &str, status: &str, summary: &str) {
+        let summary: String = summary.chars().take(REPORT_CHARS).collect();
+        let _ = self.store().write(|index| {
+            let Some(record) = index.runs.iter_mut().find(|r| r.id == run) else {
+                return;
+            };
+            record.status = status.into();
+            record.ended_at = now_ms();
+            record.summary.clone_from(&summary);
+            if status == "ok" {
+                let id = record.routine_id.clone();
+                if let Some(routine) = index.routines.iter_mut().find(|r| r.id == id) {
+                    routine.last_report = summary;
+                }
+            }
+        });
+        runner::emit(self, json!({ "roster": true }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_goal_counts_turns_until_it_is_cleared() {
+        let bots = BotsState::default();
+        assert_eq!(bots.goal_turn("a"), None);
+        bots.set_goal("a");
+        assert_eq!(bots.goal_turn("a"), Some(1));
+        assert_eq!(bots.goal_turn("a"), Some(2));
+        assert_eq!(bots.goals(), vec!["a".to_owned()]);
+        assert!(bots.clear_goal("a"));
+        assert!(!bots.clear_goal("a"));
+        assert_eq!(bots.goal_turn("a"), None);
     }
 }

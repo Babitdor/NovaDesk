@@ -211,6 +211,12 @@ export const openLauncher = () => invoke<void>('open_launcher')
 export const setWidget = (enabled: boolean, pinned: boolean) =>
   invoke<void>('set_widget', { enabled, pinned })
 
+/// Mirrors `Mode` in src-tauri/src/background.rs.
+export type BackgroundMode = { keep: boolean; login: boolean }
+export const backgroundMode = () => invoke<BackgroundMode>('background_get')
+export const setBackgroundMode = (keep: boolean, login: boolean) =>
+  invoke<BackgroundMode>('background_set', { keep, login })
+
 /// Mirrors `CrashReport` in src-tauri/src/recovery.rs.
 export type CrashReport = {
   path: string

@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { clearAllDrafts, draftCount } from '../lib/drafts'
 import type { WorkspaceInfo } from '../lib/events'
 import {
-  clearCrashReports, crashReports, errorText, openLauncher, setQuickLauncher, setWidget, type CrashReport,
+  backgroundMode, clearCrashReports, crashReports, errorText, openLauncher, setBackgroundMode, setQuickLauncher, setWidget,
+  type BackgroundMode, type CrashReport,
 } from '../lib/ipc'
 import { COMPRESSION_MODES, fitLevel, levelsFor, type CompressionLevel, type CompressionMode } from '../lib/compression'
 import { clampInterfaceSize, INTERFACE_MAX, INTERFACE_MIN, type Preferences } from '../lib/settings'
@@ -26,6 +27,12 @@ export function GeneralSettings({ preferences: p, update, workspace }: Props) {
   const [latest, setLatest] = useState<CrashReport | null>(null)
   const [dialog, setDialog] = useState(false)
   const [drafts, setDrafts] = useState(() => draftCount())
+  const [background, setBackground] = useState<BackgroundMode>({ keep: false, login: false })
+  useEffect(() => { void backgroundMode().then(setBackground, () => {}) }, [])
+  const changeBackground = (keep: boolean, login: boolean) => {
+    setStatus('')
+    setBackgroundMode(keep, login).then(setBackground, (err) => setStatus(errorText(err)))
+  }
   const root = workspace?.root ?? ''
 
   const resize = (delta: number) => update({ interfaceSize: clampInterfaceSize(p.interfaceSize + delta) })
@@ -121,6 +128,15 @@ export function GeneralSettings({ preferences: p, update, workspace }: Props) {
           Enter in the launcher starts the task in the main window; Escape closes it.
           If the chord is already taken, the platform says so here and the old one stays off.
         </p>
+      </Group>
+
+      <Group title="Keep running">
+        <Toggle title="Keep bots running in the background"
+          detail="Closing the window hides NovaDesk in the tray instead of quitting, so routines, bots and your phone keep working. Quit from the tray icon."
+          checked={background.keep} onChange={(keep) => changeBackground(keep, keep && background.login)} />
+        <Toggle title="Start with Windows" disabled={!background.keep}
+          detail="Opens NovaDesk hidden in the tray when you sign in."
+          checked={background.login} onChange={(login) => changeBackground(background.keep, login)} />
       </Group>
 
       <Group title="Running agents widget">

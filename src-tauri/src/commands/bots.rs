@@ -35,6 +35,9 @@ pub fn bots_list(state: State<'_, AppState>) -> Result<Value, AppError> {
         "routines": index.routines,
         "policies": index.policies,
         "tasks": index.tasks,
+        "runs": index.runs,
+        "hookPort": bots.hook_port(),
+        "goals": bots.goals(),
         "running": bots.running(),
         "composio": bots.composio().configured(),
     }))
@@ -187,12 +190,48 @@ pub fn bot_send(
     if text.is_empty() {
         return Ok(());
     }
-    let trigger = if voice.unwrap_or(false) {
-        Trigger::Voice { text }
-    } else {
-        Trigger::User { text }
+    let is_agent = bots
+        .store()
+        .bot(&id)
+        .is_some_and(|bot| bot.kind == crate::bots::store::BotKind::Agent);
+    let goal = goal_of(&text);
+    let trigger = match goal {
+        Some(goal) if is_agent && !goal.is_empty() => {
+            bots.set_goal(&id);
+            Trigger::Goal { text: goal }
+        }
+        Some(_) if is_agent => {
+            return Err(AppError::Agent(
+                "Say what the goal is: /goal <what you want done>".into(),
+            ))
+        }
+        _ if voice.unwrap_or(false) => Trigger::Voice { text },
+        _ => Trigger::User { text },
     };
     bots.send(&id, trigger)
+}
+
+/// The goal in a `/goal <text>` message (empty for a bare `/goal`); None for any other message.
+fn goal_of(text: &str) -> Option<String> {
+    text.strip_prefix("/goal")
+        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .map(|rest| rest.trim().to_owned())
+}
+
+#[cfg(test)]
+mod goal_tests {
+    use super::goal_of;
+
+    #[test]
+    fn only_a_goal_command_sets_a_goal() {
+        assert_eq!(
+            goal_of("/goal ship the report").as_deref(),
+            Some("ship the report")
+        );
+        assert_eq!(goal_of("/goal").as_deref(), Some(""));
+        assert_eq!(goal_of("/goalpost"), None);
+        assert_eq!(goal_of("set a /goal"), None);
+    }
 }
 
 #[tauri::command]
@@ -281,6 +320,10 @@ pub struct RoutineDraft {
     at: Option<String>,
     #[serde(default = "yes")]
     enabled: bool,
+    /// None keeps what is saved: an older client does not send it.
+    remember: Option<bool>,
+    on_start: Option<bool>,
+    check: Option<String>,
 }
 
 fn yes() -> bool {
@@ -288,14 +331,24 @@ fn yes() -> bool {
 }
 
 #[tauri::command]
-pub fn routine_save(draft: RoutineDraft, state: State<'_, AppState>) -> Result<Routine, AppError> {
+pub fn routine_save(
+    mut draft: RoutineDraft,
+    state: State<'_, AppState>,
+) -> Result<Routine, AppError> {
     let bots = bots(&state)?;
     if draft.name.trim().is_empty() || draft.prompt.trim().is_empty() {
         return Err(AppError::Agent(
             "A routine needs a name and instructions".into(),
         ));
     }
+    // A webhook has no clock; a blank key (a new hook, or "New key") gets a fresh one.
+    if let RoutineSpec::Webhook { secret } = &mut draft.spec {
+        if secret.trim().is_empty() {
+            *secret = crate::bots::store::new_secret();
+        }
+    }
     let next_at = match (&draft.spec, &draft.at) {
+        (RoutineSpec::Webhook { .. }, _) => i64::MAX,
         (RoutineSpec::Once, Some(at)) => crate::bots::routines::parse_local(at)?,
         (RoutineSpec::Once, None) => return Err(AppError::Agent("Pick when it runs".into())),
         (spec, _) => crate::bots::routines::next_after(spec, now_ms() as i64)
@@ -313,6 +366,17 @@ pub fn routine_save(draft: RoutineDraft, state: State<'_, AppState>) -> Result<R
         next_at,
         enabled: draft.enabled,
         created_at: now_ms(),
+        remember: draft.remember.unwrap_or(false),
+        on_start: draft.on_start.unwrap_or(false),
+        last_report: String::new(),
+        check: draft
+            .check
+            .clone()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(2000)
+            .collect(),
     };
     let saved = routine.clone();
     bots.store().write(
@@ -320,6 +384,13 @@ pub fn routine_save(draft: RoutineDraft, state: State<'_, AppState>) -> Result<R
             Some(existing) => {
                 *existing = Routine {
                     created_at: existing.created_at,
+                    remember: draft.remember.unwrap_or(existing.remember),
+                    on_start: draft.on_start.unwrap_or(existing.on_start),
+                    last_report: std::mem::take(&mut existing.last_report),
+                    check: match &draft.check {
+                        Some(_) => routine.check,
+                        None => std::mem::take(&mut existing.check),
+                    },
                     ..routine
                 }
             }
@@ -347,13 +418,7 @@ pub fn routine_run(id: String, state: State<'_, AppState>) -> Result<(), AppErro
         .store()
         .read(|index| index.routines.iter().find(|r| r.id == id).cloned())
         .ok_or_else(|| AppError::Agent("No such routine".into()))?;
-    bots.send(
-        &routine.bot_id,
-        Trigger::Routine {
-            name: routine.name,
-            prompt: routine.prompt,
-        },
-    )
+    bots.start_routine(&routine, "manual", "").map(|_| ())
 }
 
 /// `mode` None clears the slug back to the default (ask).
@@ -751,6 +816,174 @@ pub async fn composio_apps(state: State<'_, AppState>) -> Result<Value, AppError
     let apps = bots.composio().catalog().await?;
     let connected = bots.composio().connected_toolkits().await;
     Ok(json!({ "apps": apps, "connected": connected }))
+}
+
+/// A bot's conversations, newest first: the title is the one it was given, or
+/// the owner's first words. The open one is always listed, even before it has a transcript.
+#[tauri::command]
+pub fn bot_threads(id: String, state: State<'_, AppState>) -> Result<Vec<Value>, AppError> {
+    let bots = bots(&state)?;
+    let store = bots.store();
+    let bot = store
+        .bot(&id)
+        .ok_or_else(|| AppError::Agent("No such bot".into()))?;
+    let mut all = store.generations(&id);
+    if !all.contains(&bot.generation) {
+        all.push(bot.generation);
+    }
+    let mut threads: Vec<Value> = all
+        .into_iter()
+        .map(|generation| {
+            let meta = bot.threads.get(&generation).cloned().unwrap_or_default();
+            let title = if meta.title.is_empty() {
+                store
+                    .first_words(&id, generation)
+                    .map(|words| words.chars().take(60).collect::<String>())
+                    .unwrap_or_else(|| "New chat".into())
+            } else {
+                meta.title
+            };
+            let active = generation == bot.generation;
+            json!({
+                "generation": generation, "title": title, "folder": meta.folder, "active": active,
+                "changedAt": store.changed_at(&id, generation),
+                // An older conversation from before sessions were kept starts the model fresh.
+                "remembered": active || meta.session_id.is_some(),
+            })
+        })
+        .collect();
+    threads.sort_by_key(|thread| std::cmp::Reverse(thread["changedAt"].as_u64()));
+    Ok(threads)
+}
+
+#[tauri::command]
+pub fn bot_thread_open(
+    id: String,
+    generation: u32,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let bots = bots(&state)?;
+    bots.open_thread(&id, generation)?;
+    roster_changed(&bots);
+    Ok(())
+}
+
+/// Renames a conversation or files it under a folder; a field left out is kept.
+#[tauri::command]
+pub fn bot_thread_set(
+    id: String,
+    generation: u32,
+    title: Option<String>,
+    folder: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let bots = bots(&state)?;
+    bots.store().update_bot(&id, |bot| {
+        let thread = bot.threads.entry(generation).or_default();
+        if let Some(title) = title {
+            thread.title = title.trim().chars().take(80).collect();
+        }
+        if let Some(folder) = folder {
+            thread.folder = folder.trim().chars().take(40).collect();
+        }
+    })?;
+    roster_changed(&bots);
+    Ok(())
+}
+
+/// Deletes a conversation that is not open: its transcript and what was kept of it.
+#[tauri::command]
+pub fn bot_thread_delete(
+    id: String,
+    generation: u32,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let bots = bots(&state)?;
+    let bot = bots
+        .store()
+        .bot(&id)
+        .ok_or_else(|| AppError::Agent("No such bot".into()))?;
+    if bot.generation == generation {
+        return Err(AppError::Agent(
+            "Open another conversation first, or start a new chat".into(),
+        ));
+    }
+    bots.store().remove_rows(&id, generation);
+    bots.store().update_bot(&id, |bot| {
+        bot.threads.remove(&generation);
+    })?;
+    roster_changed(&bots);
+    Ok(())
+}
+
+/// How many finished runs the inbox lists.
+const INBOX_NEWS: usize = 30;
+
+/// Everything that is waiting on the owner across the team, and what the
+/// routines and webhooks last reported.
+#[tauri::command]
+pub fn bots_inbox(state: State<'_, AppState>) -> Result<Value, AppError> {
+    let bots = bots(&state)?;
+    let index = bots.store().read(Clone::clone);
+    let mut needs = Vec::new();
+    for bot in index
+        .bots
+        .iter()
+        .filter(|b| b.kind == crate::bots::store::BotKind::Agent)
+    {
+        let mut cards: Vec<Value> = Vec::new();
+        let mut closed: Vec<String> = Vec::new();
+        // ponytail: reads each transcript; an index if chats grow large (as in bots_search).
+        for entry in bots.store().rows(&bot.id, bot.generation) {
+            match entry {
+                Entry::Card { card } => cards.push(card),
+                Entry::CardStatus { id, status } if status != "pending" => closed.push(id),
+                _ => {}
+            }
+        }
+        for card in cards {
+            let id = card["id"].as_str().unwrap_or_default();
+            let kind = card["type"].as_str().unwrap_or_default();
+            if closed.iter().any(|done| done == id)
+                || card["status"] != "pending"
+                || (kind == "approval" && !bots.approval_pending(id))
+            {
+                continue;
+            }
+            needs.push(json!({
+                "botId": bot.id, "botName": bot.name, "cardId": id, "kind": kind,
+                "title": card["title"].as_str().or(card["question"].as_str()).unwrap_or(&bot.name),
+                "detail": card["detail"].as_str().or(card["reason"].as_str()).unwrap_or_default(),
+                "options": card["options"],
+            }));
+        }
+        // Nova's own question or approval for a command, a plan or an edit.
+        if let Some(event) = bots.pending_interrupt(&bot.id) {
+            needs.push(json!({
+                "botId": bot.id, "botName": bot.name, "cardId": null, "kind": "interrupt",
+                "title": "Waiting for your answer", "detail": "", "options": [],
+                "interrupt": event,
+            }));
+        }
+    }
+    let news: Vec<Value> = index
+        .runs
+        .iter()
+        .filter(|run| matches!(run.status.as_str(), "ok" | "failed" | "missed"))
+        .take(INBOX_NEWS)
+        .map(|run| {
+            let name = index
+                .bots
+                .iter()
+                .find(|b| b.id == run.bot_id)
+                .map_or("", |b| b.name.as_str());
+            json!({
+                "runId": run.id, "botId": run.bot_id, "botName": name, "name": run.name,
+                "status": run.status, "summary": run.summary, "at": run.ended_at,
+            })
+        })
+        .collect();
+    Ok(json!({ "needs": needs, "news": news }))
 }
 
 /// Messages across every bot's current chat that contain `query`, newest first.

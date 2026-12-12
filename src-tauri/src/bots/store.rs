@@ -59,6 +59,39 @@ pub struct Bot {
     /// Questions still wait for the owner, and a tool the owner blocked stays blocked.
     pub auto_approve: bool,
     pub created_at: u64,
+    /// The other conversations (and any renamed or filed one), by generation.
+    /// The active conversation's session lives in `session_id`, not here.
+    pub threads: BTreeMap<u32, Thread>,
+}
+
+/// What a conversation keeps besides its transcript file.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Thread {
+    /// Empty: named after the first message.
+    pub title: String,
+    /// A label to group threads under; empty is "No folder".
+    pub folder: String,
+    /// The Nova session to resume when the thread is opened again.
+    pub session_id: Option<String>,
+}
+
+impl Bot {
+    /// Makes conversation `to` the active one. The one being left keeps its
+    /// session when it has a transcript (`keep`); an empty one is forgotten.
+    pub fn move_to(&mut self, to: u32, keep: bool) {
+        let leaving = self.generation;
+        if keep {
+            self.threads.entry(leaving).or_default().session_id = self.session_id.take();
+        } else if leaving != to {
+            self.threads.remove(&leaving);
+        }
+        self.session_id = self
+            .threads
+            .get_mut(&to)
+            .and_then(|thread| thread.session_id.take());
+        self.generation = to;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +111,19 @@ pub enum RoutineSpec {
     Every {
         minutes: u32,
     },
+    /// Runs when something calls its URL (`hooks.rs`); `secret` is the key.
+    Webhook {
+        secret: String,
+    },
+}
+
+/// A key for a webhook: 244 bits from the system's random source.
+pub fn new_secret() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -92,6 +138,43 @@ pub struct Routine {
     pub next_at: i64,
     pub enabled: bool,
     pub created_at: u64,
+    /// Each run starts with the last run's report.
+    #[serde(default)]
+    pub remember: bool,
+    /// Also runs once whenever the app starts.
+    #[serde(default)]
+    pub on_start: bool,
+    /// What the last finished run reported (up to `REPORT_CHARS`).
+    #[serde(default)]
+    pub last_report: String,
+    /// A shell command run on each tick before the bot wakes, at no AI cost.
+    /// What it prints wakes the bot with that text; printing nothing lets the
+    /// tick pass. Only the owner can set it.
+    #[serde(default)]
+    pub check: String,
+}
+
+/// How much of the last report the next run is given.
+pub const REPORT_CHARS: usize = 2000;
+/// How many run records are kept, newest first.
+pub const MAX_RUNS: usize = 200;
+
+/// One run of a routine: what started it and how it ended.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Run {
+    pub id: String,
+    pub routine_id: String,
+    pub bot_id: String,
+    pub name: String,
+    /// schedule, startup or manual.
+    pub how: String,
+    /// running, ok, quiet (nothing to tell), failed or missed.
+    pub status: String,
+    pub started_at: u64,
+    pub ended_at: u64,
+    /// The report, or why it failed or was missed.
+    pub summary: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +193,8 @@ pub struct Index {
     /// Composio tool slug (upper case) → mode.
     pub policies: BTreeMap<String, PolicyMode>,
     pub tasks: Vec<Task>,
+    /// Newest first, at most `MAX_RUNS`.
+    pub runs: Vec<Run>,
 }
 
 /// A piece of work a bot tracks for the owner (track_task, update_tracked_task).
@@ -230,6 +315,51 @@ impl Store {
         self.dir(id).join("library")
     }
 
+    /// The conversations that have a transcript, oldest first.
+    pub fn generations(&self, id: &str) -> Vec<u32> {
+        let mut found: Vec<u32> = std::fs::read_dir(self.dir(id))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                name.strip_prefix("rows-g")?
+                    .strip_suffix(".jsonl")?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// When the conversation last changed, in epoch ms.
+    pub fn changed_at(&self, id: &str, generation: u32) -> u64 {
+        std::fs::metadata(self.rows_path(id, generation))
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_millis() as u64)
+    }
+
+    /// The first thing the owner said there, for a title.
+    pub fn first_words(&self, id: &str, generation: u32) -> Option<String> {
+        let file = std::fs::File::open(self.rows_path(id, generation)).ok()?;
+        std::io::BufRead::lines(std::io::BufReader::new(file))
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_str::<Entry>(&line).ok())
+            .find_map(|entry| match entry {
+                Entry::User {
+                    text, from: None, ..
+                } => Some(text),
+                _ => None,
+            })
+    }
+
+    pub fn remove_rows(&self, id: &str, generation: u32) {
+        let _ = std::fs::remove_file(self.rows_path(id, generation));
+    }
+
     fn rows_path(&self, id: &str, generation: u32) -> PathBuf {
         self.dir(id).join(format!("rows-g{generation}.jsonl"))
     }
@@ -290,6 +420,60 @@ mod tests {
     fn a_bot_saved_before_auto_approve_loads_with_it_off() {
         let bot: Bot = serde_json::from_str(r#"{"id":"b1","name":"Amy"}"#).unwrap();
         assert!(!bot.auto_approve);
+    }
+
+    #[test]
+    fn a_routine_saved_before_run_history_loads_with_it_off() {
+        let index: Index = serde_json::from_str(
+            r#"{"routines":[{"id":"r","botId":"b","name":"n","prompt":"p","spec":{"kind":"once"},"nextAt":1,"enabled":true,"createdAt":1}]}"#,
+        )
+        .unwrap();
+        let routine = &index.routines[0];
+        assert!(!routine.remember && !routine.on_start && routine.last_report.is_empty());
+        assert!(index.runs.is_empty());
+    }
+
+    #[test]
+    fn leaving_a_thread_keeps_its_session_and_coming_back_restores_it() {
+        let mut bot = Bot {
+            generation: 1,
+            session_id: Some("s1".into()),
+            ..Bot::default()
+        };
+        bot.move_to(2, true);
+        assert_eq!((bot.generation, bot.session_id.clone()), (2, None));
+        bot.session_id = Some("s2".into());
+        bot.move_to(1, true);
+        assert_eq!((bot.generation, bot.session_id.as_deref()), (1, Some("s1")));
+        assert_eq!(bot.threads[&2].session_id.as_deref(), Some("s2"));
+        // An empty conversation left behind is forgotten, not filed.
+        bot.move_to(3, false);
+        assert!(!bot.threads.contains_key(&1));
+        assert_eq!(bot.session_id, None);
+    }
+
+    #[test]
+    fn threads_are_the_transcripts_on_disk_and_start_from_the_first_user_words() {
+        let dir = TempDir::new("bots-threads");
+        let store = Store::open(dir.path().to_path_buf());
+        for (generation, text) in [(0, "first chat"), (2, "third chat")] {
+            store
+                .append(
+                    "b1",
+                    generation,
+                    &Entry::User {
+                        text: text.into(),
+                        from: None,
+                        at: 1,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(store.generations("b1"), vec![0, 2]);
+        assert_eq!(store.first_words("b1", 2).as_deref(), Some("third chat"));
+        assert_eq!(store.first_words("b1", 1), None);
+        store.remove_rows("b1", 0);
+        assert_eq!(store.generations("b1"), vec![2]);
     }
 
     #[test]

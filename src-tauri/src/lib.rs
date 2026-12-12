@@ -1,4 +1,5 @@
 mod agent;
+mod background;
 pub mod bots;
 mod commands;
 mod error;
@@ -304,6 +305,11 @@ pub fn run() {
         commands::bots::routine_save,
         commands::bots::routine_delete,
         commands::bots::routine_run,
+        commands::bots::bots_inbox,
+        commands::bots::bot_threads,
+        commands::bots::bot_thread_open,
+        commands::bots::bot_thread_set,
+        commands::bots::bot_thread_delete,
         commands::bots::bot_policy_set,
         commands::bots::composio_status,
         commands::bots::composio_set_key,
@@ -396,8 +402,14 @@ pub fn run() {
         commands::tools::relay_status,
         commands::tools::relay_revoke,
         commands::tools::pairing_qr,
+        commands::app::background_get,
+        commands::app::background_set,
     ];
     let app = tauri::Builder::default()
+        // First, so a second launch exits before it starts anything of its own.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            background::show(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         // Registered empty: the chord itself comes from the saved preference, and
         // a plugin with no shortcuts costs nothing until one is set.
@@ -411,6 +423,7 @@ pub fn run() {
             // Installed before any window exists: a panic during boot is exactly
             // the crash the policy is for.
             recovery::install_panic_hook(app.handle().clone());
+            background::start(app.handle());
             // The tool endpoint binds an ephemeral loopback port and keeps the
             // token in memory. It is started off the UI thread because binding
             // is async and boot must not wait on it; a failure is reported and
@@ -451,6 +464,14 @@ pub fn run() {
             // reason to stop a build.
             if window.label() != "main" {
                 return;
+            }
+            // Background mode: the work goes on behind the tray icon.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if background::keeps_running() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.app_handle().state::<AppState>().cancel_all();

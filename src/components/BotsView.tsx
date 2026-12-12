@@ -2,8 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 import {
-  botRows, botSpeech, describeSpec, fold, foldAll, listBots, onBotEvent, sendToBot,
-  type Bot, type Card, type Roster, type Routine, type RoutineSpec, type View,
+  botRows, botSpeech, describeSpec, fold, foldAll, listBots, loadInbox, onBotEvent, sendToBot, unreadCount,
+  type Bot, type Card, type Inbox, type Roster, type Routine, type RoutineSpec, type Run, type RunStatus, type View,
 } from '../lib/bots'
 import type { AgentEvent } from '../lib/events'
 import { errorText } from '../lib/ipc'
@@ -12,6 +12,8 @@ import { playbackSnapshot, speakReply, stopSpeaking, subscribePlayback } from '.
 import { MIN_SPEECH_MS, startVad, stepVad, type Vad } from '../lib/vad'
 import { MicRecorder, voiceTranscribe, voiceTranscribeService } from '../lib/voice'
 import { BOT_COLORS, BotAvatar, PICKER_SHAPES } from './BotAvatar'
+import { BotsInbox } from './BotsInbox'
+import { BotsThreads } from './BotsThreads'
 import { AppsTab, MembersCard, MemoryTab, SkillsTab, TasksTab, VoiceCard } from './BotPanels'
 import { ScreenTab } from './BotScreen'
 import { ChatLog } from './ChatLog'
@@ -23,7 +25,8 @@ import { Sky } from './Sky'
 type Tab = 'Screen' | 'Work' | 'Files' | 'Apps' | 'Profile'
 const TABS: Tab[] = ['Screen', 'Work', 'Files', 'Apps', 'Profile']
 /// Work and Files hold more than one view; the switch sits in the pane's own header.
-const SUBS = { Work: ['Tasks', 'Routines'], Files: ['Library', 'Skills', 'Memory'] } as const
+const INBOX = 'inbox'
+const SUBS = { Work: ['Tasks', 'Threads', 'Routines'], Files: ['Library', 'Skills', 'Memory'] } as const
 type Sub = (typeof SUBS)[keyof typeof SUBS][number]
 type Interrupt = Extract<AgentEvent, { type: 'approvalRequired' }>
 const EMPTY: View = { items: [], cards: [] }
@@ -43,6 +46,7 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
   const [sub, setSub] = useState<Record<'Work' | 'Files', Sub>>({ Work: 'Tasks', Files: 'Library' })
   const [notice, setNotice] = useState('')
   const [call, setCall] = useState(false)
+  const [inbox, setInbox] = useState<Inbox | null>(null)
   const selectedRef = useRef(selected)
   const rosterRef = useRef(roster)
   useEffect(() => { rosterRef.current = roster }, [roster])
@@ -52,20 +56,26 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
     callRef.current = call
   }, [selected, call])
 
-  const reload = () => listBots().then(setRoster).catch((error) => setNotice(errorText(error)))
+  const reload = () => {
+    void loadInbox().then(setInbox, () => {})
+    return listBots().then(setRoster).catch((error) => setNotice(errorText(error)))
+  }
   useEffect(() => { void reload() }, [])
 
+  // A new or opened thread changes the bot's generation: its transcript is read again.
+  const generation = roster?.bots.find((candidate) => candidate.id === selected)?.generation
   useEffect(() => {
     setView(EMPTY)
     setInterrupts([])
-    if (!selected) return
+    // The inbox is a pane, not a bot: it has no transcript to read.
+    if (!selected || selected === INBOX) return
     botRows(selected).then((rows) => setView(foldAll(rows))).catch((error) => setNotice(errorText(error)))
     // A live approval is heard once; one that came while another bot (or
     // another view) was showing is still waiting in Rust.
     invoke<Interrupt | null>('bot_interrupt', { id: selected })
       .then((pending) => { if (pending && selectedRef.current === selected) setInterrupts([pending]) })
       .catch((error) => setNotice(errorText(error)))
-  }, [selected])
+  }, [selected, generation])
 
   useEffect(() => {
     const unlisten = onBotEvent((payload) => {
@@ -101,7 +111,7 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
 
   return (
     <div className="shell bots-shell">
-      <BotsRail roster={roster} selected={selected} onSelect={choose} onClose={onClose} onSettings={onSettings}
+      <BotsRail roster={roster} selected={selected} onSelect={choose} unread={unreadCount(inbox)} onClose={onClose} onSettings={onSettings}
         onNew={(kind) => setEditing(kind === 'room'
           ? { kind: 'room', avatarShape: 'cloud', avatarColor: 'gray', members: [] }
           : { kind: 'agent', avatarShape: 'blob', avatarColor: 'blue' })}
@@ -114,6 +124,8 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
         {editing ? (
           <BotEditor draft={editing} agents={agents} onCancel={() => setEditing(null)}
             onSaved={(saved) => { setEditing(null); setSelected(saved.id); void reload() }} onError={setNotice} />
+        ) : selected === INBOX ? (
+          <BotsInbox inbox={inbox} onOpen={choose} onChanged={() => void reload()} />
         ) : bot ? (
           <>
             <header className="pane-head bots-head">
@@ -150,6 +162,10 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
             </div>}
             {call && bot.kind === 'agent' && <CallBar key={bot.id} bot={bot} running={running} onError={setNotice}
               onSend={(text) => void act(sendToBot(bot.id, text, true))} onEnd={() => setCall(false)} />}
+            {roster.goals.includes(bot.id) && <div className="notice" role="status">
+              <span>Goal mode: {bot.name} keeps working until the goal is done.</span>
+              <button type="button" className="ghost" onClick={() => void act(invoke('bot_cancel', { id: bot.id }))}>Stop</button>
+            </div>}
             <BotComposer bot={bot} running={running} call={call}
               onCall={() => setCall(!call)}
               onSend={(text) => void act(sendToBot(bot.id, text))}
@@ -197,7 +213,8 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
                 </span>
               )
               if (view === 'Tasks') return <TasksTab bot={bot} head={head} tasks={roster.tasks.filter((t) => t.botId === bot.id)} />
-              if (view === 'Routines') return <RoutinesTab bot={bot} head={head} routines={roster.routines.filter((r) => r.botId === bot.id)} onError={setNotice} />
+              if (view === 'Threads') return <BotsThreads key={bot.id} bot={bot} head={head} onError={setNotice} onChanged={() => void reload()} />
+              if (view === 'Routines') return <RoutinesTab bot={bot} head={head} routines={roster.routines.filter((r) => r.botId === bot.id)} runs={roster.runs.filter((r) => r.botId === bot.id)} hookPort={roster.hookPort} onError={setNotice} />
               if (view === 'Library') return <LibraryTab key={bot.id} bot={bot} head={head} onError={setNotice} />
               if (view === 'Skills') return <SkillsTab key={bot.id} bot={bot} head={head} onError={setNotice} />
               return <MemoryTab key={bot.id} bot={bot} head={head} onError={setNotice} />
@@ -210,8 +227,8 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
   )
 }
 
-function BotsRail({ roster, selected, onSelect, onClose, onSettings, onNew, onEdit, onNewChat, onDelete }: {
-  roster: Roster | null; selected: string | null; onSelect: (id: string) => void; onClose: () => void; onSettings: () => void
+function BotsRail({ roster, selected, unread, onSelect, onClose, onSettings, onNew, onEdit, onNewChat, onDelete }: {
+  roster: Roster | null; selected: string | null; unread: number; onSelect: (id: string) => void; onClose: () => void; onSettings: () => void
   onNew: (kind: Bot['kind']) => void; onEdit: (bot: Bot) => void; onNewChat: (bot: Bot) => void; onDelete: (bot: Bot) => void
 }) {
   const [filter, setFilter] = useState('')
@@ -268,6 +285,10 @@ function BotsRail({ roster, selected, onSelect, onClose, onSettings, onNew, onEd
       </div>
       <RailMode mode="bots" onChange={onClose} />
       <button type="button" className="new-task" onClick={() => onNew('agent')}>+ New bot</button>
+      <button type="button" className={selected === INBOX ? 'chat-row bots-row is-active' : 'chat-row bots-row'} onClick={() => onSelect(INBOX)}>
+        <span className="chat-title">Inbox</span>
+        {unread > 0 && <span className="bots-badge" title={`${unread} new`}>{unread}</span>}
+      </button>
       <input className="rail-filter" type="search" value={filter} placeholder="Search bots and chats" aria-label="Search bots and chats"
         onChange={(event) => setFilter(event.target.value)} />
       <div className="rail-list">
@@ -337,6 +358,10 @@ function CardStrip({ card, bot, onError, onAnswer }: { card: Card; bot: Bot; onE
   return (
     <Strip title={`${bot.name} asks`} detail={card.question}>
       {card.options.map((option) => <button key={option} type="button" onClick={() => onAnswer(option)}>{option}</button>)}
+      {!card.options.length && <>
+        <button type="button" aria-label="Yes" onClick={() => onAnswer('👍 Yes, go ahead.')}>👍</button>
+        <button type="button" aria-label="No" onClick={() => onAnswer('👎 No.')}>👎</button>
+      </>}
     </Strip>
   )
 }
@@ -356,7 +381,7 @@ function BotComposer({ bot, running, call, onCall, onSend, onStop }: {
   return (
     <div className="composer">
       <textarea rows={1} value={draft} aria-label="Message"
-        placeholder={bot.kind === 'room' ? `Message ${bot.name} · @name asks one bot` : `Message ${bot.name}`}
+        placeholder={bot.kind === 'room' ? `Message ${bot.name} · @name asks one bot` : `Message ${bot.name} · /goal keeps it working until done`}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submit() } }} />
       <div className="composer-meta">
@@ -617,20 +642,60 @@ function ProfileTab({ bot, roster, onEdit, onError }: { bot: Bot; roster: Roster
   )
 }
 
-function RoutinesTab({ bot, routines, onError, head }: { bot: Bot; routines: Routine[]; onError: (text: string) => void; head?: ReactNode }) {
-  const [draft, setDraft] = useState<{ name: string; prompt: string; kind: RoutineSpec['kind']; time: string; minutes: number; at: string; weekdays: boolean } | null>(null)
+/** Where a webhook routine is called, with the key to copy. */
+function WebhookInfo({ routine, port, act }: { routine: Routine; port: number; act: (work: Promise<unknown>) => void }) {
+  if (routine.spec.kind !== 'webhook') return null
+  const { secret } = routine.spec
+  const url = `http://127.0.0.1:${port}/hooks/${routine.id}`
+  return (
+    <details>
+      <summary>{port ? 'Webhook URL' : 'Webhook receiver is starting…'}</summary>
+      <pre>{url}</pre>
+      <p>Send a POST with the header <code>Authorization: Bearer &lt;key&gt;</code>, or add <code>?key=&lt;key&gt;</code> to the URL. It only listens on this computer: to take calls from the internet, forward <code>/hooks/</code> from a tunnel to this port. NovaDesk must be running (turn on “Keep bots running in the background” in Settings). For events from your connected apps, give Composio the URL with key as its project webhook URL: every event arrives here as data, with its trigger name inside.</p>
+      <span className="bots-actions">
+        <button type="button" className="ghost" onClick={() => void navigator.clipboard.writeText(url)}>Copy URL</button>
+        <button type="button" className="ghost" onClick={() => void navigator.clipboard.writeText(secret)}>Copy key</button>
+        <button type="button" className="ghost" onClick={() => void navigator.clipboard.writeText(`${url}?key=${secret}`)}>Copy URL with key</button>
+        <button type="button" className="ghost" onClick={() => act(invoke('routine_save', { draft: { ...routine, at: null, spec: { kind: 'webhook', secret: '' } } }))}>New key</button>
+      </span>
+    </details>
+  )
+}
+
+const RUN_STATUS: Record<RunStatus, string> = { running: 'Running', ok: 'Done', quiet: 'Nothing new', failed: 'Failed', missed: 'Missed' }
+
+/** The last runs of one routine, newest first. */
+function RunHistory({ runs }: { runs: Run[] }) {
+  if (!runs.length) return null
+  const last = runs[0]
+  return (
+    <details>
+      <summary>Last run: {RUN_STATUS[last.status]} · {new Date(last.startedAt).toLocaleString()} ({runs.length} kept)</summary>
+      {runs.slice(0, 10).map((run) => (
+        <p key={run.id}>
+          <strong>{RUN_STATUS[run.status]}</strong> · {new Date(run.startedAt).toLocaleString()} · {run.how === 'startup' ? 'on start' : run.how === 'manual' ? 'run now' : run.how === 'webhook' ? 'webhook' : 'scheduled'}
+          {run.summary && <><br />{run.summary.length > 280 ? `${run.summary.slice(0, 280)}…` : run.summary}</>}
+        </p>
+      ))}
+    </details>
+  )
+}
+
+function RoutinesTab({ bot, routines, runs, hookPort, onError, head }: { bot: Bot; routines: Routine[]; runs: Run[]; hookPort: number; onError: (text: string) => void; head?: ReactNode }) {
+  const [draft, setDraft] = useState<{ name: string; prompt: string; kind: RoutineSpec['kind']; time: string; minutes: number; at: string; weekdays: boolean; remember: boolean; onStart: boolean; check: string } | null>(null)
   const act = (work: Promise<unknown>) => work.catch((error) => onError(errorText(error)))
   const save = () => {
     if (!draft) return
     const spec: RoutineSpec = draft.kind === 'once' ? { kind: 'once' }
       : draft.kind === 'every' ? { kind: 'every', minutes: draft.minutes }
+      : draft.kind === 'webhook' ? { kind: 'webhook', secret: '' }
       : { kind: 'daily', time: draft.time, weekdays: draft.weekdays }
-    void act(invoke('routine_save', { draft: { botId: bot.id, name: draft.name, prompt: draft.prompt, spec, at: draft.at.replace('T', ' ') } }).then(() => setDraft(null)))
+    void act(invoke('routine_save', { draft: { botId: bot.id, name: draft.name, prompt: draft.prompt, spec, at: draft.at.replace('T', ' '), remember: draft.remember, onStart: draft.onStart, check: draft.check } }).then(() => setDraft(null)))
   }
   return (
     <>
       <header className="pane-head">{head ?? <span>Routines</span>}
-        {!draft && <button type="button" className="ghost" onClick={() => setDraft({ name: '', prompt: '', kind: 'daily', time: '09:00', minutes: 60, at: '', weekdays: false })}>+ Add</button>}
+        {!draft && <button type="button" className="ghost" onClick={() => setDraft({ name: '', prompt: '', kind: 'daily', time: '09:00', minutes: 60, at: '', weekdays: false, remember: false, onStart: false, check: '' })}>+ Add</button>}
       </header>
       <div className="bots-scroll">
         {draft && (
@@ -638,22 +703,34 @@ function RoutinesTab({ bot, routines, onError, head }: { bot: Bot; routines: Rou
             <label><span>Name</span><input value={draft.name} required onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
             <label><span>What to do</span><textarea value={draft.prompt} required rows={3} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} /></label>
             <label><span>Repeat</span><select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as RoutineSpec['kind'] })}>
-              <option value="daily">Daily</option><option value="every">Every N minutes</option><option value="once">Once</option>
+              <option value="daily">Daily</option><option value="every">Every N minutes</option><option value="once">Once</option><option value="webhook">When a URL is called</option>
             </select></label>
             {draft.kind === 'daily' && <>
               <label><span>At</span><input type="time" value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} /></label>
               <label className="bots-check"><input type="checkbox" checked={draft.weekdays} onChange={(e) => setDraft({ ...draft, weekdays: e.target.checked })} />Weekdays only</label>
             </>}
             {draft.kind === 'every' && <label><span>Minutes</span><input type="number" min={5} max={10080} value={draft.minutes} onChange={(e) => setDraft({ ...draft, minutes: Number(e.target.value) })} /></label>}
+            {draft.kind === 'webhook' && <p className="hint">You get the URL and key once it is saved. Whatever calls it is handed to {bot.name} as data.</p>}
             {draft.kind === 'once' && <label><span>When</span><input type="datetime-local" value={draft.at} onChange={(e) => setDraft({ ...draft, at: e.target.value })} /></label>}
+            {draft.kind !== 'webhook' && <label><span>Check first (optional)</span>
+              <textarea value={draft.check} rows={2} spellCheck={false} placeholder="A command that prints something only when there is news"
+                onChange={(e) => setDraft({ ...draft, check: e.target.value })} /></label>}
+            <label className="bots-check"><input type="checkbox" checked={draft.remember} onChange={(e) => setDraft({ ...draft, remember: e.target.checked })} />Remember the last run</label>
+            <label className="bots-check"><input type="checkbox" checked={draft.onStart} onChange={(e) => setDraft({ ...draft, onStart: e.target.checked })} />Also run when NovaDesk starts</label>
             <div className="approval-actions"><button type="submit" className="primary">Save</button><button type="button" onClick={() => setDraft(null)}>Cancel</button></div>
           </form>
         )}
         {routines.map((routine) => (
           <article key={routine.id} className="bots-item">
             <strong>{routine.name}</strong>
-            <small>{describeSpec(routine.spec)} · {routine.enabled ? `next ${new Date(routine.nextAt).toLocaleString()}` : 'paused'}</small>
+            <small>{describeSpec(routine.spec)} · {!routine.enabled ? 'paused' : routine.spec.kind === 'webhook' ? 'waiting for a call' : `next ${new Date(routine.nextAt).toLocaleString()}`}</small>
             <p>{routine.prompt}</p>
+            {routine.check && <details><summary>Checked first, at no AI cost</summary><pre>{routine.check}</pre>
+              <p>Runs each time it is due (PowerShell on Windows, in the bot's Library). {bot.name} wakes only when it prints something, and is given that text.</p></details>}
+            <label className="bots-check"><input type="checkbox" checked={routine.remember} onChange={(e) => void act(invoke('routine_save', { draft: { ...routine, at: null, remember: e.target.checked } }))} />Remember the last run</label>
+            <label className="bots-check"><input type="checkbox" checked={routine.onStart} onChange={(e) => void act(invoke('routine_save', { draft: { ...routine, at: null, onStart: e.target.checked } }))} />Also run when NovaDesk starts</label>
+            {routine.spec.kind === 'webhook' && <WebhookInfo routine={routine} port={hookPort} act={act} />}
+            <RunHistory runs={runs.filter((run) => run.routineId === routine.id)} />
             <span className="bots-actions">
               <button type="button" className="ghost" onClick={() => void act(invoke('routine_run', { id: routine.id }))}>Run now</button>
               <button type="button" className="ghost" onClick={() => void act(invoke('routine_save', { draft: { ...routine, at: null, enabled: !routine.enabled } }))}>

@@ -514,3 +514,19 @@ mod tests {
         );
     }
 }
+
+/// Whether closing the window keeps NovaDesk running in the tray, and whether
+/// it starts with Windows.
+#[tauri::command]
+pub fn background_get(app: AppHandle) -> crate::background::Mode {
+    crate::background::mode(&app)
+}
+
+#[tauri::command]
+pub fn background_set(
+    app: AppHandle,
+    keep: bool,
+    login: bool,
+) -> Result<crate::background::Mode, AppError> {
+    crate::background::set(&app, keep, login)
+}

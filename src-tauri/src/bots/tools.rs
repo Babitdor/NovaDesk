@@ -23,6 +23,7 @@ pub const NAMES: &[&str] = &[
     "delete_routine",
     "set_checkins",
     "stay_silent",
+    "goal_done",
     "request_app_connection",
     "track_task",
     "update_tracked_task",
@@ -212,8 +213,21 @@ pub async fn call(
                 next_at,
                 enabled: true,
                 created_at: now_ms(),
+                remember: arguments["remember"].as_bool().unwrap_or(false),
+                on_start: arguments["on_start"].as_bool().unwrap_or(false),
+                last_report: String::new(),
+                check: String::new(),
             };
-            let summary = json!({ "routineId": routine.id, "when": describe(&routine.spec, routine.next_at) });
+            let mut summary = json!({ "routineId": routine.id, "when": describe(&routine.spec, routine.next_at) });
+            if matches!(routine.spec, RoutineSpec::Webhook { .. }) {
+                // The key stays with the user: they copy the URL from the Routines tab.
+                summary["url"] = json!(format!(
+                    "http://127.0.0.1:{}/hooks/{}",
+                    bots.hook_port(),
+                    routine.id
+                ));
+                summary["note"] = json!("Tell the user to copy the webhook URL and key from this bot's Routines tab. You never see the key.");
+            }
             bots.store().write(|index| index.routines.push(routine))?;
             super::runner::emit(bots, json!({ "roster": true }));
             Ok(summary)
@@ -225,6 +239,7 @@ pub async fn call(
             .map(|routine| json!({
                 "routineId": routine.id, "name": routine.name, "prompt": routine.prompt,
                 "enabled": routine.enabled, "when": describe(&routine.spec, routine.next_at),
+                "remember": routine.remember, "onStart": routine.on_start,
             }))
             .collect::<Vec<_>>()))),
         "update_routine" => {
@@ -249,6 +264,12 @@ pub async fn call(
                 }
                 if let Some(enabled) = arguments["enabled"].as_bool() {
                     routine.enabled = enabled;
+                }
+                if let Some(remember) = arguments["remember"].as_bool() {
+                    routine.remember = remember;
+                }
+                if let Some(on_start) = arguments["on_start"].as_bool() {
+                    routine.on_start = on_start;
                 }
                 if let Some((spec, next_at)) = schedule {
                     routine.spec = spec;
@@ -302,6 +323,10 @@ pub async fn call(
                             spec,
                             enabled: true,
                             created_at: now_ms(),
+                            remember: false,
+                            on_start: false,
+                            last_report: String::new(),
+                            check: String::new(),
                         });
                     }
                 }
@@ -362,6 +387,15 @@ pub async fn call(
             super::runner::emit(bots, json!({ "roster": true }));
             Ok(json!("Updated."))
         }
+        "goal_done" => {
+            // Not a silent turn: what the bot writes next is the user's summary.
+            let had = bots.clear_goal(&bot.id);
+            Ok(json!(if had {
+                "Goal marked done. Write a short final summary for the user."
+            } else {
+                "You had no goal in progress; just answer the user."
+            }))
+        }
         "stay_silent" => {
             bots.set_silent(turn);
             Ok(json!(
@@ -409,6 +443,14 @@ fn schedule(arguments: &Value) -> Result<(RoutineSpec, i64), AppError> {
     let now = now_ms() as i64;
     let spec = match arguments["repeat"].as_str().unwrap_or("daily") {
         "once" => return Ok((RoutineSpec::Once, parse_local(&text(arguments, "at", 40)?)?)),
+        "webhook" => {
+            return Ok((
+                RoutineSpec::Webhook {
+                    secret: super::store::new_secret(),
+                },
+                i64::MAX,
+            ))
+        }
         "every" => {
             let minutes = arguments["minutes"]
                 .as_u64()
@@ -429,7 +471,7 @@ fn schedule(arguments: &Value) -> Result<(RoutineSpec, i64), AppError> {
         }
         other => {
             return Err(AppError::Tools(format!(
-                "repeat must be once, daily, weekdays or every, not {other}"
+                "repeat must be once, daily, weekdays, every or webhook, not {other}"
             )))
         }
     };

@@ -16,14 +16,20 @@ export type RoutineSpec =
   | { kind: 'once' }
   | { kind: 'daily'; time: string; weekdays: boolean }
   | { kind: 'every'; minutes: number }
+  | { kind: 'webhook'; secret: string }
 export type Routine = {
   id: string; botId: string; name: string; prompt: string; spec: RoutineSpec
-  nextAt: number; enabled: boolean; createdAt: number
+  nextAt: number; enabled: boolean; createdAt: number; remember: boolean; onStart: boolean; check: string
+}
+export type RunStatus = 'running' | 'ok' | 'quiet' | 'failed' | 'missed'
+export type Run = {
+  id: string; routineId: string; botId: string; name: string; how: 'schedule' | 'startup' | 'manual' | 'webhook'
+  status: RunStatus; startedAt: number; endedAt: number; summary: string
 }
 export type Task = { id: string; botId: string; title: string; state: 'working' | 'needs_input' | 'done'; note: string; updatedAt: number }
 export type PolicyMode = 'always_allow' | 'needs_approval' | 'blocked'
 export type Roster = {
-  bots: Bot[]; routines: Routine[]; policies: Record<string, PolicyMode>; tasks: Task[]; running: string[]; composio: boolean
+  bots: Bot[]; routines: Routine[]; policies: Record<string, PolicyMode>; tasks: Task[]; runs: Run[]; hookPort: number; goals: string[]; running: string[]; composio: boolean
 }
 export type Card =
   | { id: string; type: 'approval'; title: string; asks: string[]; detail: string; status: string }
@@ -41,6 +47,23 @@ export type BotEvent =
   | { botId: string; turnId: string; event: AgentEvent }
   | { roster: true }
 
+/// What waits on the owner across the team, and what routines last reported.
+export type Need = {
+  botId: string; botName: string; cardId: string | null; kind: 'approval' | 'question' | 'connect' | 'interrupt'
+  title: string; detail: string; options: string[] | null
+}
+export type News = { runId: string; botId: string; botName: string; name: string; status: RunStatus; summary: string; at: number }
+export type Inbox = { needs: Need[]; news: News[] }
+export const INBOX_SEEN = 'nova.bots.inboxSeen'
+/// How many things in the inbox the owner has not looked at: everything that
+/// waits on them, plus results that came in after they last marked it read.
+export function unreadCount(inbox: Inbox | null) {
+  if (!inbox) return 0
+  const seen = Number(localStorage.getItem(INBOX_SEEN) ?? 0)
+  return inbox.needs.length + inbox.news.filter((item) => item.at > seen).length
+}
+
+export const loadInbox = () => invoke<Inbox>('bots_inbox')
 export const listBots = () => invoke<Roster>('bots_list')
 export const botRows = (id: string) => invoke<Entry[]>('bot_rows', { id })
 export const sendToBot = (id: string, text: string, voice = false) => invoke<void>('bot_send', { id, text, voice })
@@ -95,6 +118,7 @@ export const foldAll = (entries: Entry[]): View => entries.reduce(fold, { items:
 export function describeSpec(spec: RoutineSpec) {
   if (spec.kind === 'once') return 'Once'
   if (spec.kind === 'every') return `Every ${spec.minutes} min`
+  if (spec.kind === 'webhook') return 'Webhook'
   return `${spec.weekdays ? 'Weekdays' : 'Daily'} at ${spec.time}`
 }
 
