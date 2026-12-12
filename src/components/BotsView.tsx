@@ -162,7 +162,7 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
             </div>}
             {call && bot.kind === 'agent' && <CallBar key={bot.id} bot={bot} running={running} onError={setNotice}
               onSend={(text) => void act(sendToBot(bot.id, text, true))} onEnd={() => setCall(false)} />}
-            {roster.goals.includes(bot.id) && <div className="notice" role="status">
+            {roster?.goals.includes(bot.id) && <div className="notice" role="status">
               <span>Goal mode: {bot.name} keeps working until the goal is done.</span>
               <button type="button" className="ghost" onClick={() => void act(invoke('bot_cancel', { id: bot.id }))}>Stop</button>
             </div>}
