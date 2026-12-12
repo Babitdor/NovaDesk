@@ -411,6 +411,21 @@ function BotComposer({ bot, running, call, onCall, onSend, onStop }: {
   )
 }
 
+/// How long a pause lasts before a call starts transcribing what was said so far.
+const EARLY_MS = 400
+
+type VoicePreferences = ReturnType<typeof loadPreferences>['voice']
+
+/// Speech to text with whatever the user chose: a hosted service or a model on this computer.
+function recognise(settings: VoicePreferences, recording: { samples: Float32Array; sampleRate: number; channels: number }) {
+  const language = settings.language === 'all' ? undefined : settings.language
+  const audio = { language, samples: recording.samples, sampleRate: recording.sampleRate, channels: recording.channels }
+  const profile = settings.profiles.find((entry) => entry.id === settings.profileId)
+  return settings.destination === 'service' && profile
+    ? voiceTranscribeService({ profile, ...audio })
+    : voiceTranscribe({ modelId: settings.model, ...audio })
+}
+
 /// A voice call, like a phone call: it listens on its own, sends what you said
 /// when you stop talking, waits while the bot works, reads the answer aloud in
 /// its voice, and listens again. Mute pauses the listening, "Send now" ends a
@@ -429,6 +444,7 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
   const [waiting, setWaiting] = useState(false)
   const [hearing, setHearing] = useState(false)
   const vad = useRef<Vad>(startVad())
+  const early = useRef<{ samples: number; result: Promise<{ text: string } | null> } | null>(null)
   const blocked = useRef(false)
   const [stalled, setStalled] = useState(false) // blocked, for the screen
   const [started] = useState(() => Date.now())
@@ -461,6 +477,15 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
     if (voiceRef.current !== 'recording') return
     const step = stepVad(vad.current, level > 0 ? 20 * Math.log10(level / 3) : -160, 80)
     vad.current = step.vad
+    // A pause of EARLY_MS: transcribe what was said so far, so that if the turn
+    // does end, the words are ready. Speech coming back throws the guess away.
+    if (step.vad.quietMs === 0) early.current = null
+    else if (!step.done && step.vad.speaking && step.vad.quietMs >= EARLY_MS && !early.current) {
+      const snap = mic.current?.snapshot()
+      if (snap && snap.duration >= 0.4 && snap.peak >= 0.01) {
+        early.current = { samples: snap.samples.length, result: recognise(loadPreferences().voice, snap).catch(() => null) }
+      }
+    }
     setHearing(step.vad.speaking && step.vad.quietMs === 0)
     if (!step.done) return
     if (step.spoke) void talk()
@@ -476,6 +501,7 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
   const talk = async () => {
     const settings = loadPreferences().voice
     try {
+      if (voiceRef.current === 'idle') early.current = null
       if (voiceRef.current === 'idle') {
         stopSpeaking()
         voiceRef.current = 'opening'
@@ -495,12 +521,12 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
       setVoice('transcribing')
       const recording = await mic.current.stop()
       if (recording.duration < 0.4 || recording.peak < 0.01) throw new Error('Nothing was heard. Check the microphone in Settings, Voice.')
-      const language = settings.language === 'all' ? undefined : settings.language
-      const audio = { language, samples: recording.samples, sampleRate: recording.sampleRate, channels: recording.channels }
-      const profile = settings.profiles.find((entry) => entry.id === settings.profileId)
-      const result = settings.destination === 'service' && profile
-        ? await voiceTranscribeService({ profile, ...audio })
-        : await voiceTranscribe({ modelId: settings.model, ...audio })
+      // Transcribed already, while the pause was still being measured, and nothing
+      // but quiet has been added since: use it. Otherwise transcribe what was said.
+      const guess = early.current
+      early.current = null
+      const reuse = guess && recording.samples.length - guess.samples <= recording.sampleRate
+      const result = (reuse ? await guess.result : null) ?? await recognise(settings, recording)
       if (result.text.trim()) {
         setWaiting(true)
         onSend(result.text.trim())
@@ -766,11 +792,23 @@ function RoutinesTab({ bot, routines, runs, hookPort, onError, head }: { bot: Bo
   )
 }
 
+type LibraryEntry = { name: string; size: number; modified: number; dir: boolean }
+
+/// The bot's Library as a tree: folders open and close, and what is inside them
+/// is listed under them. Paths are relative to the Library, with `/`.
 function LibraryTab({ bot, onError, head }: { bot: Bot; onError: (text: string) => void; head?: ReactNode }) {
-  const [files, setFiles] = useState<{ name: string; size: number; modified: number }[]>([])
-  const load = () => invoke<typeof files>('bot_library', { id: bot.id }).then(setFiles).catch((error) => onError(errorText(error)))
+  const [files, setFiles] = useState<LibraryEntry[]>([])
+  const [closed, setClosed] = useState<Set<string>>(new Set())
+  const load = () => invoke<LibraryEntry[]>('bot_library', { id: bot.id, tree: true }).then(setFiles).catch((error) => onError(errorText(error)))
   useEffect(() => { void load() }, [])
   const act = (work: Promise<unknown>) => work.catch((error) => onError(errorText(error)))
+  const toggle = (folder: string) => setClosed((current) => {
+    const next = new Set(current)
+    if (!next.delete(folder)) next.add(folder)
+    return next
+  })
+  const visible = files.filter((file) => ![...closed].some((folder) => file.name.startsWith(`${folder}/`)))
+  const inside = (folder: string) => files.filter((file) => !file.dir && file.name.startsWith(`${folder}/`)).length
   return (
     <>
       <header className="pane-head">{head ?? <span>Library</span>}
@@ -780,18 +818,32 @@ function LibraryTab({ bot, onError, head }: { bot: Bot; onError: (text: string) 
         </span>
       </header>
       <div className="bots-scroll">
-        {files.map((file) => (
-          <div key={file.name} className="chat-item">
-            <button type="button" className="chat-row" title={file.name} onClick={() => void act(invoke('bot_library_open', { id: bot.id, name: file.name }))}>
-              <span className="chat-title">{file.name}</span>
-              <span className="chat-stamp">{Math.ceil(file.size / 1024)} KB</span>
-            </button>
-            <button type="button" className="chat-more" aria-label={`Delete ${file.name}`} onClick={() => {
-              if (confirm(`Delete ${file.name}?`)) void act(invoke('bot_library_delete', { id: bot.id, name: file.name }).then(load))
-            }}>×</button>
-          </div>
-        ))}
-        {!files.length && <p className="hint">Files {bot.name} saves, or copies out of its computer, show up here.</p>}
+        {visible.map((file) => {
+          const parts = file.name.split('/')
+          const label = parts[parts.length - 1]
+          const indent = { paddingLeft: 8 + (parts.length - 1) * 16 }
+          const remove = () => {
+            const what = file.dir ? `the folder ${file.name} and its ${inside(file.name)} file(s)` : file.name
+            if (confirm(`Delete ${what}?`)) void act(invoke('bot_library_delete', { id: bot.id, name: file.name }).then(load))
+          }
+          return (
+            <div key={file.name} className="chat-item">
+              {file.dir ? (
+                <button type="button" className="chat-row" style={indent} title={file.name} aria-expanded={!closed.has(file.name)} onClick={() => toggle(file.name)}>
+                  <span className="chat-title">{closed.has(file.name) ? '▸' : '▾'} {label}/</span>
+                  <span className="chat-stamp">{inside(file.name)} file{inside(file.name) === 1 ? '' : 's'}</span>
+                </button>
+              ) : (
+                <button type="button" className="chat-row" style={indent} title={file.name} onClick={() => void act(invoke('bot_library_open', { id: bot.id, name: file.name }))}>
+                  <span className="chat-title">{label}</span>
+                  <span className="chat-stamp">{Math.ceil(file.size / 1024)} KB</span>
+                </button>
+              )}
+              <button type="button" className="chat-more" aria-label={`Delete ${file.name}`} onClick={remove}>×</button>
+            </div>
+          )
+        })}
+        {!files.length && <p className="hint">Files {bot.name} saves, or copies out of its computer, show up here, with their folders.</p>}
       </div>
     </>
   )

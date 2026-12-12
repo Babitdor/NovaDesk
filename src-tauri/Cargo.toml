@@ -30,6 +30,9 @@ tauri-build = { version = "2", features = [] }
 # fixes that one build script. See vendor/ort-sys/build/dynamic_link.rs.
 [patch.crates-io]
 ort-sys = { path = "vendor/ort-sys" }
+# transcribe-rs with ONNX thread settings that stay steady on a laptop CPU; the
+# one change is marked "Nova Desktop patch" in src/onnx/session.rs.
+transcribe-rs = { path = "vendor/transcribe-rs" }
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon"] }

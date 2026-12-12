@@ -585,30 +585,99 @@ pub(crate) fn inside(dir: &Path, name: &str) -> Result<PathBuf, AppError> {
     Ok(dir.join(name))
 }
 
-#[tauri::command]
-pub fn bot_library(id: String, state: State<'_, AppState>) -> Result<Vec<Value>, AppError> {
-    let dir = bots(&state)?.store().library(&id);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
+/// A path inside a bot's Library, `notes/2026/a.txt`: every part a plain name,
+/// and none of them a link, so a symlink the bot made cannot lead out of it.
+pub(crate) fn library_path(dir: &Path, name: &str) -> Result<PathBuf, AppError> {
+    let mut path = dir.to_path_buf();
+    for part in name.split('/') {
+        path = inside(&path, part)?;
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(AppError::PathEscape(name.into()));
+        }
+    }
+    Ok(path)
+}
+
+/// Deeper than this, or more entries than this, is not a Library, it is a project.
+const LIBRARY_DEPTH: usize = 8;
+const LIBRARY_ENTRIES: usize = 2000;
+
+/// Depth-first: a folder, what is in it, then the files here, newest first.
+/// Names starting with a dot (Nova's own `.nova`) and links are left out.
+fn walk(dir: &Path, prefix: &str, depth: usize, folders: bool, out: &mut Vec<Value>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
-    let mut files: Vec<Value> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64);
-            Some(json!({
-                "name": entry.file_name().to_string_lossy(),
-                "size": meta.len(),
-                "modified": modified,
-            }))
-        })
-        .collect();
-    files.sort_by(|a, b| b["modified"].as_u64().cmp(&a["modified"].as_u64()));
-    Ok(files)
+    let mut subdirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if name.starts_with('.') || kind.is_symlink() {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let modified = meta
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
+        let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
+        if kind.is_dir() {
+            subdirs.push((name, modified));
+        } else if kind.is_file() {
+            files.push((name, size, modified));
+        }
+    }
+    subdirs.sort_by_key(|dir| dir.0.to_lowercase());
+    files.sort_by_key(|file| std::cmp::Reverse(file.2));
+    for (name, modified) in subdirs {
+        if out.len() >= LIBRARY_ENTRIES {
+            return;
+        }
+        let relative = format!("{prefix}{name}");
+        if folders {
+            out.push(json!({ "name": relative, "dir": true, "size": 0, "modified": modified }));
+        }
+        if depth < LIBRARY_DEPTH {
+            walk(
+                &dir.join(&name),
+                &format!("{relative}/"),
+                depth + 1,
+                folders,
+                out,
+            );
+        }
+    }
+    for (name, size, modified) in files {
+        if out.len() >= LIBRARY_ENTRIES {
+            return;
+        }
+        out.push(json!({
+            "name": format!("{prefix}{name}"), "dir": false, "size": size, "modified": modified,
+        }));
+    }
+}
+
+/// The Library as a list of paths relative to it. `tree` (what the desktop
+/// asks for) adds the folders and keeps the depth-first order; without it,
+/// which is what an older phone app expects, only files come back, newest first.
+#[tauri::command]
+pub fn bot_library(
+    id: String,
+    tree: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Value>, AppError> {
+    let dir = bots(&state)?.store().library(&id);
+    let tree = tree.unwrap_or(false);
+    let mut entries = Vec::new();
+    walk(&dir, "", 0, tree, &mut entries);
+    if !tree {
+        entries.sort_by(|a, b| b["modified"].as_u64().cmp(&a["modified"].as_u64()));
+    }
+    Ok(entries)
 }
 
 /// Opens a Library file, or the Library folder when `name` is None.
@@ -621,7 +690,7 @@ pub async fn bot_library_open(
     let dir = bots(&state)?.store().library(&id);
     std::fs::create_dir_all(&dir).map_err(|e| AppError::from_io(e, &dir))?;
     let target = match name {
-        Some(name) => inside(&dir, &name)?,
+        Some(name) => library_path(&dir, &name)?,
         None => dir,
     };
     // Explorer lives in the Windows folder, not System32: one launcher for
@@ -645,8 +714,75 @@ pub fn bot_library_delete(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let path = inside(&bots(&state)?.store().library(&id), &name)?;
-    std::fs::remove_file(&path).map_err(|e| AppError::from_io(e, &path))
+    let path = library_path(&bots(&state)?.store().library(&id), &name)?;
+    // A folder goes with everything in it; the page asks first.
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+        std::fs::remove_dir_all(&path).map_err(|e| AppError::from_io(e, &path))
+    } else {
+        std::fs::remove_file(&path).map_err(|e| AppError::from_io(e, &path))
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+    use crate::testtmp::TempDir;
+
+    fn names(out: &[Value]) -> Vec<String> {
+        out.iter()
+            .map(|v| v["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_library_lists_folders_and_what_is_inside_them() {
+        let dir = TempDir::new("library-tree");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("reports/2026")).unwrap();
+        std::fs::create_dir_all(root.join(".nova")).unwrap();
+        std::fs::write(root.join("top.txt"), "a").unwrap();
+        std::fs::write(root.join("reports/q1.md"), "b").unwrap();
+        std::fs::write(root.join("reports/2026/jan.csv"), "c").unwrap();
+        std::fs::write(root.join(".nova/mcp.json"), "{}").unwrap();
+
+        let mut tree = Vec::new();
+        walk(root, "", 0, true, &mut tree);
+        assert_eq!(
+            names(&tree),
+            [
+                "reports",
+                "reports/2026",
+                "reports/2026/jan.csv",
+                "reports/q1.md",
+                "top.txt"
+            ]
+        );
+        assert_eq!(tree[0]["dir"], true);
+        assert_eq!(tree[2]["dir"], false);
+
+        // What an older phone app gets: files only, with their folder in the name.
+        let mut flat = Vec::new();
+        walk(root, "", 0, false, &mut flat);
+        let mut found = names(&flat);
+        found.sort();
+        assert_eq!(found, ["reports/2026/jan.csv", "reports/q1.md", "top.txt"]);
+    }
+
+    #[test]
+    fn a_library_path_may_nest_but_never_climb_or_follow_a_link() {
+        let dir = TempDir::new("library-path");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        assert!(library_path(root, "a/b.txt").is_ok());
+        for bad in [
+            "", "/a", "a/", "a//b", "../x", "a/../x", "a\\b", "C:/x", "a/./b",
+        ] {
+            assert!(
+                library_path(root, bad).is_err(),
+                "{bad:?} should be refused"
+            );
+        }
+    }
 }
 
 /// The bot's Nova memory folder, `~/.nova/agents/bot-<id>/`.

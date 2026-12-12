@@ -37,7 +37,10 @@ struct Loaded {
 #[derive(Debug, Clone, Serialize)]
 pub struct Transcription {
     pub text: String,
+    /// Loading the model if needed, and recognising.
     pub ms: u64,
+    /// Decoding, mixing down and resampling the recording before that.
+    pub prep_ms: u64,
 }
 
 /// The process-wide model holder. One per app, behind AppState.
@@ -108,6 +111,7 @@ impl VoiceEngine {
         Ok(Transcription {
             text: result.text.trim().to_string(),
             ms: start.elapsed().as_millis() as u64,
+            prep_ms: 0,
         })
     }
 }

@@ -112,7 +112,9 @@ pub async fn voice_transcribe(
         ));
     }
     let dir = download::model_dir(&app, model.id)?;
+    let prepared = std::time::Instant::now();
     let samples = audio::decode_ipc(&samples, channels, sample_rate)?;
+    let prep_ms = prepared.elapsed().as_millis() as u64;
     let language = language.filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("all"));
 
     let engine = state.voice.clone();
@@ -121,6 +123,7 @@ pub async fn voice_transcribe(
     })
     .await
     .map_err(|err| AppError::Voice(format!("the transcription task failed: {err}")))?
+    .map(|done| Transcription { prep_ms, ..done })
 }
 
 /// Whether ONNX Runtime actually starts in this process.

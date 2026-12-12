@@ -306,7 +306,11 @@ pub async fn transcribe(
             "nothing was recognised in that recording".to_string(),
         ));
     }
-    Ok(Transcription { text, ms })
+    Ok(Transcription {
+        text,
+        ms,
+        prep_ms: 0,
+    })
 }
 
 #[cfg(test)]

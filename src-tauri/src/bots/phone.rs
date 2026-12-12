@@ -144,7 +144,7 @@ async fn run(name: &str, a: &Value, app: &AppHandle) -> Result<Value, AppError> 
         "bot_computer" => cmd::bot_computer(id()?, get(a, "action")?, s()).await,
         "bot_screen" => cmd::bot_screen(id()?, get(a, "action")?, get(a, "input")?, s()).await,
         "bot_frame" => frame(app, a).await,
-        "bot_library" => to(cmd::bot_library(id()?, s())?),
+        "bot_library" => to(cmd::bot_library(id()?, a["tree"].as_bool(), s())?),
         "bot_library_read" => library_read(app, a),
         "bot_library_delete" => to(cmd::bot_library_delete(id()?, get(a, "name")?, s())?),
         "bot_memory" => to(cmd::bot_memory(id()?, s())?),
@@ -399,7 +399,7 @@ fn shrink(png: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
 fn library_read(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
     let id: String = get(a, "id")?;
     let name: String = get(a, "name")?;
-    let path = cmd::inside(&bots_state(app)?.store().library(&id), &name)?;
+    let path = cmd::library_path(&bots_state(app)?.store().library(&id), &name)?;
     let size = std::fs::metadata(&path)
         .map_err(|e| AppError::from_io(e, &path))?
         .len();

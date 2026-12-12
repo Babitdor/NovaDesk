@@ -206,6 +206,8 @@ const RECORDER_WORKLET = 'voice-worklet.js'
 /// back through decodeAudioData fails ("Unable to decode audio data") whenever
 /// the take is only a second or two, which is exactly the length most dictation
 /// is. Tapping the graph keeps every sample the microphone produced.
+const MODEL_RATE = 16_000
+
 export class MicRecorder {
   private stream: MediaStream | null = null
   private context: AudioContext | null = null
@@ -226,7 +228,12 @@ export class MicRecorder {
     })
     this.stream = stream
     this.chunks = []
-    const context = new AudioContext()
+    // 16 kHz is what every speech model takes. Asking for it here makes the browser
+    // resample, so a recording is a third the size to encode, send and convert
+    // than at the device's 48 kHz; a webview that refuses keeps its own rate.
+    const context = (() => {
+      try { return new AudioContext({ sampleRate: MODEL_RATE }) } catch { return new AudioContext() }
+    })()
     this.context = context
     this.sampleRate = context.sampleRate
     // A context created after the click that started this may still begin
@@ -268,10 +275,22 @@ export class MicRecorder {
     }
   }
 
+  /// What has been recorded so far, without stopping: a call transcribes this
+  /// the moment you pause, before it knows the turn is over.
+  snapshot(): Recording | null {
+    return this.node ? this.collect() : null
+  }
+
   async stop(): Promise<Recording> {
     if (!this.node) throw new Error('Nothing is recording.')
     // Let the last render quantum land before reading the buffer.
     await new Promise((resolve) => setTimeout(resolve, 60))
+    const recording = this.collect()
+    this.release()
+    return recording
+  }
+
+  private collect(): Recording {
     const total = this.chunks.reduce((sum, chunk) => sum + chunk.length, 0)
     const samples = new Float32Array(total)
     let offset = 0
@@ -288,7 +307,6 @@ export class MicRecorder {
       duration: total / this.sampleRate,
       peak,
     }
-    this.release()
     return recording
   }
 
