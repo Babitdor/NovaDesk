@@ -158,7 +158,12 @@ impl Session {
             .spawn()
             .map_err(|err| AppError::Agent(format!("Could not start Nova: {err}")))?;
 
-        let job = super::process::ChildJob::attach(&child)?;
+        // A bot's computer is a QEMU child of its process, and it must outlive it.
+        let job = if bot.is_some() {
+            super::process::ChildJob::attach_keeping_vms(&child)?
+        } else {
+            super::process::ChildJob::attach(&child)?
+        };
         let startup_ms = booted_at.elapsed().as_millis() as u64;
         let stdin = child
             .stdin
@@ -315,8 +320,8 @@ const RETIRE_GRACE: Duration = Duration::from_secs(90);
 
 impl Drop for Session {
     /// Asks Nova to exit instead of killing it, so its exit hook can suspend a
-    /// bot's computer: the job kills QEMU with the process tree, and Cua cannot
-    /// start a QEMU guest that was killed, only resume one that was suspended.
+    /// bot's computer. Cua cannot start a QEMU guest that was killed, only
+    /// resume one that was suspended, so a bot's QEMU is kept (`ChildJob`).
     fn drop(&mut self) {
         let (Some(mut child), Some(job)) = (self.child.take(), self.job.take()) else {
             return;

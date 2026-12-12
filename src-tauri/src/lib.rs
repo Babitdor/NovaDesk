@@ -306,6 +306,7 @@ pub fn run() {
         commands::bots::routine_delete,
         commands::bots::routine_run,
         commands::bots::bots_inbox,
+        commands::bots::bot_warm,
         commands::bots::bot_threads,
         commands::bots::bot_thread_open,
         commands::bots::bot_thread_set,

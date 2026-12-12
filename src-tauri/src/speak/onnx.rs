@@ -186,7 +186,8 @@ impl Kale {
         let session = Session::builder()
             .map_err(|err| AppError::Speak(format!("onnx runtime unavailable: {err}")))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|err| AppError::Speak(format!("onnx session builder: {err}")))?
+            .map_err(|err| AppError::Speak(format!("onnx session builder: {err}")))
+            .and_then(super::tuned)?
             .commit_from_file(dir.join(KALE_GRAPH))
             .map_err(|err| {
                 AppError::Speak(format!(

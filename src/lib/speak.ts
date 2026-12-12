@@ -394,9 +394,9 @@ async function speakWithSystem(text: string, speed: number, token: number, start
 }
 
 /// One producer per turn, one synthesis ahead of playback, and one global player.
-export function turnSpeech(id: string, preferences: Preferences, onError: (error: string) => void = () => {}) {
+export function turnSpeech(id: string, preferences: Preferences, onError: (error: string) => void = () => {}, live = false) {
   const synthesisId = crypto.randomUUID()
-  const sentences = new SpeechSentences()
+  const sentences = new SpeechSentences(live)
   const speech = preferences.speech
   const enabled = preferences.speak && speech.destination !== 'off'
   let token = session

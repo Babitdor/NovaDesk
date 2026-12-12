@@ -234,6 +234,18 @@ mod goal_tests {
     }
 }
 
+/// Starts the bot's Nova process before its first message, so a call's first
+/// answer does not wait for Python to boot. A no-op for a bot that is up.
+#[tauri::command]
+pub async fn bot_warm(id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    let bots = bots(&state)?;
+    bots.store()
+        .bot(&id)
+        .filter(|bot| bot.kind == crate::bots::store::BotKind::Agent)
+        .ok_or_else(|| AppError::Agent("No such bot".into()))?;
+    crate::bots::runner::boot(&bots, &id).await
+}
+
 #[tauri::command]
 pub fn bot_cancel(id: String, state: State<'_, AppState>) -> Result<bool, AppError> {
     Ok(bots(&state)?.cancel(&id))

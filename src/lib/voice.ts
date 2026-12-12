@@ -86,6 +86,11 @@ export const voiceTranscribe = (request: {
   channels: request.channels,
 })
 
+/// Loads a model and runs it once on half a second of silence, so the first real
+/// utterance does not pay for the load or ONNX's first-run setup.
+export const warmTranscriber = (modelId: string) =>
+  voiceTranscribe({ modelId, language: undefined, samples: new Float32Array(8000), sampleRate: 16000, channels: 1 }).catch(() => {})
+
 /// Where a hosted transcription service can be pointed, and the models it
 /// publishes. The table itself lives in Rust (transcribe/service.rs), so the
 /// page draws whatever the build actually supports.

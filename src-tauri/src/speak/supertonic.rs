@@ -213,7 +213,8 @@ fn open(dir: &Path, name: &str) -> Result<Session, AppError> {
     Session::builder()
         .map_err(|err| AppError::Speak(format!("onnx runtime unavailable: {err}")))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|err| AppError::Speak(format!("onnx session builder: {err}")))?
+        .map_err(|err| AppError::Speak(format!("onnx session builder: {err}")))
+        .and_then(super::tuned)?
         .commit_from_file(dir.join(name))
         .map_err(|err| {
             AppError::Speak(format!(

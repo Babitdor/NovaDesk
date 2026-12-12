@@ -8,7 +8,7 @@
 export type Vad = { noise: number[]; speaking: boolean; spokeMs: number; quietMs: number; totalMs: number };
 
 export const CALIBRATE_MS = 400;
-export const SILENCE_MS = 1200; // this long quiet after speech ends your turn
+export const SILENCE_MS = 700; // this long quiet after speech ends your turn
 export const MIN_SPEECH_MS = 300; // shorter than this is a cough, not a turn
 export const MAX_TURN_MS = 30_000;
 const ABOVE_NOISE_DB = 12;

@@ -8,9 +8,9 @@ import {
 import type { AgentEvent } from '../lib/events'
 import { errorText } from '../lib/ipc'
 import { loadPreferences } from '../lib/settings'
-import { playbackSnapshot, speakReply, stopSpeaking, subscribePlayback } from '../lib/speak'
+import { playbackSnapshot, speakSynthesize, stopSpeaking, subscribePlayback, turnSpeech } from '../lib/speak'
 import { MIN_SPEECH_MS, startVad, stepVad, type Vad } from '../lib/vad'
-import { MicRecorder, voiceTranscribe, voiceTranscribeService } from '../lib/voice'
+import { MicRecorder, voiceTranscribe, voiceTranscribeService, warmTranscriber } from '../lib/voice'
 import { BOT_COLORS, BotAvatar, PICKER_SHAPES } from './BotAvatar'
 import { BotsInbox } from './BotsInbox'
 import { BotsThreads } from './BotsThreads'
@@ -51,6 +51,7 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
   const rosterRef = useRef(roster)
   useEffect(() => { rosterRef.current = roster }, [roster])
   const callRef = useRef(call)
+  const speechRef = useRef<{ turn: string; player: ReturnType<typeof turnSpeech> } | null>(null)
   useEffect(() => {
     selectedRef.current = selected
     callRef.current = call
@@ -94,10 +95,19 @@ export function BotsView({ onClose, onSettings }: { onClose: () => void; onSetti
       }
       // Rust stores the lasting events itself; the page folds every live one.
       setView((current) => fold(current, { kind: 'event', turn: payload.turnId, event }))
-      if (event.type === 'messageFinal' && callRef.current && event.text.trim()) {
-        const speaker = rosterRef.current?.bots.find((candidate) => candidate.id === payload.botId)
-        void speakReply(event.text, { ...botSpeech(speaker, loadPreferences()), speak: true })
-          .then((error) => { if (error) setNotice(`Could not read the reply aloud: ${error}`) })
+      // On a call the bot is read as it writes: the first sentence is spoken
+      // while the rest is still being written, not after the whole reply.
+      if (callRef.current) {
+        if (speechRef.current?.turn !== payload.turnId) {
+          const speaker = rosterRef.current?.bots.find((candidate) => candidate.id === payload.botId)
+          speechRef.current = {
+            turn: payload.turnId,
+            player: turnSpeech(payload.turnId, { ...botSpeech(speaker, loadPreferences()), speak: true },
+              (error) => setNotice(`Could not read the reply aloud: ${error}`), true),
+          }
+        }
+        speechRef.current.player.accept(event)
+        if (event.type === 'turnFinished') speechRef.current = null
       }
     })
     return () => { void unlisten.then((stop) => stop()) }
@@ -426,6 +436,17 @@ function CallBar({ bot, running, onSend, onEnd, onError }: {
   const playback = useSyncExternalStore(subscribePlayback, playbackSnapshot)
   const off = loadPreferences().voice.destination === 'off'
   useEffect(() => { voiceRef.current = voice }, [voice])
+  // Everything the first exchange needs is loaded while the user is still saying hello:
+  // the bot's process, the speech-to-text model and the voice. Failures surface later, on use.
+  useEffect(() => {
+    const settings = loadPreferences()
+    void invoke('bot_warm', { id: bot.id }).catch(() => {})
+    if (settings.voice.destination !== 'service' && settings.voice.model) void warmTranscriber(settings.voice.model)
+    if (settings.speech.destination === 'local' && settings.speech.model) {
+      void speakSynthesize({ id: crypto.randomUUID(), destination: 'local', modelId: settings.speech.model, text: 'Hi.', speed: settings.speech.speed,
+        speaker: settings.speech.speaker || undefined }).catch(() => {})
+    }
+  }, [bot.id])
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 1000)
     return () => {
