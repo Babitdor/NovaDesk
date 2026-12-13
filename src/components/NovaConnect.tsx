@@ -30,21 +30,25 @@ function DeviceList({ status, onForget }: { status: NovaConnectStatus; onForget:
   </ul>
 }
 
-/// Settings → Connections → NovaConnect: the switch, pairing and devices.
+/// Settings → Connections → NovaConnect: the switch, pairing and devices of the
+/// code-paired link to the task chosen in the composer.
 export function NovaConnectSettings() {
   const { status, error, run } = useNovaConnect()
   const [port, setPort] = useState('')
   const enabled = Boolean(status?.enabled)
-  return <Group title="NovaConnect">
-    <Toggle title="NovaConnect" checked={enabled}
+  return <Group title="Link a task (browser or computer)">
+    <Toggle title="Allow linking a task" checked={enabled}
       detail="Lets a paired phone or computer on this network follow the task you link from the composer, send it messages and stop it. Plain HTTP on your local network; pair only devices you own."
       onChange={(on) => void run(() => setNovaConnect(on, Number(port) || undefined))} />
     <div className="settings-row">
       <span><strong>Status</strong><small>{connectionLabel(status)}{status?.listening && status.addresses.length ? ` · ${status.addresses.join(', ')}` : ''}</small></span>
+    </div>
+    <label className="settings-row">
+      <span><strong>Port</strong><small>Where devices on this network connect. 1024 or higher.</small></span>
       <input aria-label="NovaConnect port" inputMode="numeric" placeholder={String(status?.port ?? 47820)} value={port}
         onChange={(event) => setPort(event.target.value.replace(/\D/g, '').slice(0, 5))}
         onBlur={() => { if (enabled && Number(port) >= 1024) void run(() => setNovaConnect(true, Number(port))) }} />
-    </div>
+    </label>
     {status?.listening && !status.pairingCode && <div className="settings-row">
       <span><strong>Pair a device</strong><small>Shows a one-time code to enter on the device.</small></span>
       <ActionButton icon="plus" type="button" onClick={() => void run(pairNovaConnect)}>Pair a device</ActionButton>

@@ -10,7 +10,10 @@ import {
 import { ActionButton, Group } from './SettingsRows'
 import { NovaConnectSettings } from './NovaConnect'
 
+const TABS = ['MCP servers', 'NovaConnect', 'Bot apps'] as const
+
 export function ConnectionsSettings({ workspaceReady }: { workspaceReady: boolean }) {
+  const [tab, setTab] = useState<typeof TABS[number]>('MCP servers')
   const [selected, select] = useState<AgentId>('nova')
   const [inventory, setInventory] = useState<McpDiscovery | null>(null)
   const [listed, setListed] = useState<string[]>([])
@@ -66,8 +69,12 @@ export function ConnectionsSettings({ workspaceReady }: { workspaceReady: boolea
   const registered = servers.some((server) => server.name === 'nova-desktop')
 
   return <>
-    <ComposioSettings />
-    <NovaConnectSettings />
+    <nav className="settings-tabs" aria-label="Connection settings">
+      {TABS.map((item) => <button key={item} type="button" aria-pressed={tab === item} onClick={() => setTab(item)}>{item}</button>)}
+    </nav>
+    {tab === 'Bot apps' && <ComposioSettings />}
+    {tab === 'NovaConnect' && <NovaConnectTab />}
+    {tab === 'MCP servers' && <>
     <Group title="MCP servers">
       <div className="settings-row">
         <label htmlFor={id + '-harness'}>Harness</label>
@@ -123,8 +130,18 @@ export function ConnectionsSettings({ workspaceReady }: { workspaceReady: boolea
     {selected === 'hermes' && <Group title="Hermes configuration">
       <p className="settings-help">Manage servers in your Hermes profile with <code>hermes mcp</code>.</p>
     </Group>}
-    <PhoneSettings />
+    </>}
     <p className="settings-status" role="status">{status}</p>
+  </>
+}
+
+/// Every way to reach this computer from the NovaConnect app, together: through a relay
+/// from anywhere, directly on this network, and the older code-paired link to one task.
+function NovaConnectTab() {
+  return <>
+    <RelaySettings />
+    <PhoneSettings />
+    <NovaConnectSettings />
   </>
 }
 
@@ -167,7 +184,7 @@ function RelaySettings() {
   }
 
   const running = !!status?.running
-  return <Group title="NovaConnect app: from anywhere">
+  return <Group title="From anywhere (relay)">
     <p className="settings-help">Use NovaConnect on any Wi-Fi or mobile data, with no VPN and no open ports here.
       Messages are end-to-end encrypted; your relay only forwards them. Deploy the free Cloudflare relay
       (NovaConnect <code>docs/relay.md</code>) and enter its address.</p>
@@ -229,7 +246,7 @@ function PhoneSettings() {
     finally { setBusy(false) }
   }
 
-  return <><RelaySettings /><Group title="NovaConnect app: this network only">
+  return <Group title="This network only">
     <p className="settings-help">Scan the code with NovaConnect on a phone on the same Wi-Fi to read and send to tasks.
       Plain HTTP: anyone with the link can start turns here, so use it on networks you trust.</p>
     {link && <div className="settings-row">
@@ -254,7 +271,7 @@ function PhoneSettings() {
           {busy ? 'Starting…' : 'Allow phone access'}</ActionButton>}
     </div>
     <p className="settings-status" role="status">{note}</p>
-  </Group></>
+  </Group>
 }
 
 /// The Composio key behind the Bots' connected apps. Rust checks it with

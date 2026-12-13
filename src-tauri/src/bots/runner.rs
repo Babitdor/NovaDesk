@@ -419,6 +419,9 @@ async fn request(
             resume: bot.session_id.clone(),
             env: vec![
                 ("NOVA_COMPUTER_ID".into(), format!("bot-{}", bot.id)),
+                // One guest for every bot, a user and screen each (a bot that already
+                // has a VM of its own keeps it).
+                ("NOVA_COMPUTER_SHARED".into(), "1".into()),
                 ("NOVA_BOT_LIBRARY".into(), library.display().to_string()),
             ],
         }),

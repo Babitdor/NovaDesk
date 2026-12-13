@@ -2918,41 +2918,42 @@ code {
 /* Structural panes stay square; the floating view rail keeps its own contour. */
 .rail, .right, .dock, .dock-body { border-radius: 0; }
 
+:root { --settings-pad: 16px; }
 .settings-view, .settings-form {
-  --settings-surface: color-mix(in srgb, var(--ground) 82%, var(--panel));
-  --settings-field: color-mix(in srgb, var(--ground) 84%, var(--ink));
-  --settings-rule: color-mix(in srgb, var(--ink) 20%, transparent);
-  --settings-control-height: 44px;
-  --settings-control-padding: 10px 14px;
-  --settings-type: 'Segoe UI', system-ui, sans-serif;
-  font: 14px/1.45 var(--settings-type);
+  /* Settings speaks the app's language: its ground, panel, line and mono face. */
+  --settings-surface: var(--ground);
+  --settings-field: var(--ground);
+  --settings-rule: var(--line);
+  --settings-pad: 16px;
+  --settings-control-height: 34px;
+  --settings-control-padding: 8px 12px;
+  --settings-type: var(--f-mono);
+  font: 13px/1.5 var(--settings-type);
   color: var(--ink);
 }
 .settings-view {
   display: grid;
   grid-template-columns: clamp(190px, 21vw, 258px) minmax(0, 1fr);
   height: 100%;
-  font: 14px/1.45 var(--settings-type);
+  font: 13px/1.5 var(--settings-type);
   color: var(--ink);
 }
-:is(.settings-view, .settings-form) :is(button, input, textarea, select) {
+:is(.settings-view, .settings-form) :is(input, textarea, select) {
   font: inherit;
   letter-spacing: normal;
   text-transform: none;
 }
-:is(.settings-view, .settings-form) :where(button, input:not([type='checkbox'], [type='color']), textarea, select) {
+:is(.settings-view, .settings-form) :where(input:not([type='checkbox'], [type='color']), textarea, select) {
   border: 1px solid var(--settings-rule);
-  border-radius: 5px;
-  padding: 7px 11px;
+  border-radius: 0;
+  padding: 7px 10px;
   color: var(--ink);
   background: var(--settings-field);
 }
 :is(.settings-view, .settings-form) button {
   min-height: var(--settings-control-height);
-  min-width: var(--settings-control-height);
   max-inline-size: 100%;
   padding: var(--settings-control-padding);
-  font-weight: 500;
   line-height: 1.35;
   white-space: normal;
 }
@@ -2963,9 +2964,9 @@ code {
 :is(.settings-view, .settings-form) :is(input, textarea, select) { min-width: 0; }
 :is(.settings-view, .settings-form) textarea { resize: vertical; }
 .settings-nav {
-  background: var(--ground);
+  background: var(--panel);
   border-right: 1px solid var(--settings-rule);
-  padding: 21px 16px;
+  padding: 16px;
   overflow-y: auto;
 }
 .settings-nav .settings-back {
@@ -2977,11 +2978,11 @@ code {
   color: var(--muted);
 }
 .settings-brand {
-  margin: 25px 8px 20px;
+  margin: 22px 8px 18px;
   display: flex;
   align-items: center;
   gap: 9px;
-  font-weight: 600;
+  font: 400 21px/1 var(--f-disp);
 }
 .settings-brand img { width: 23px; height: 23px; object-fit: cover; border-radius: 50%; }
 .settings-nav nav { display: grid; gap: 4px; }
@@ -2998,41 +2999,41 @@ code {
   display: inline-flex;
   justify-content: center;
   width: 18px;
-  color: var(--accent);
+  color: var(--muted);
   height: 18px;
 }
 .settings-nav nav [aria-current] {
-  background: color-mix(in srgb, var(--accent) 12%, var(--ground));
-  border-color: var(--settings-rule);
-  border-left: 2px solid var(--accent);
+  background: var(--accent-wash);
+  border-color: var(--accent-line);
 }
+.settings-nav nav [aria-current] .settings-icon { color: var(--accent); }
 .settings-stage { container: settings / inline-size; min-width: 0; min-height: 0; overflow: auto; padding: 40px clamp(20px, 6vw, 90px) 36px; background: var(--settings-surface); }
 .settings-content { max-width: 720px; margin: 0 auto; }
-.settings-heading { margin-bottom: 25px; }
-.settings-heading h1 { margin: 0; font: 400 clamp(40px, 5vw, 62px)/.95 var(--f-disp); }
+.settings-heading { margin-bottom: 22px; }
+.settings-heading h1 { margin: 0; font: 400 38px/1.05 var(--f-disp); }
 .settings-group {
-  margin: 0 0 18px;
+  margin: 0 0 16px;
   border: 1px solid var(--settings-rule);
-  border-radius: 9px;
-  background: var(--ground);
+  border-radius: 0;
+  background: var(--panel);
   overflow: hidden;
 }
 .settings-group h2 {
-  font: 500 11px/1.3 var(--f-mono);
+  font: 500 10.5px/1.3 var(--f-mono);
   text-transform: uppercase;
-  letter-spacing: .11em;
-  color: var(--accent);
+  letter-spacing: .14em;
+  color: var(--muted);
   margin: 0;
-  padding: 13px 15px;
+  padding: 13px var(--settings-pad);
   border-bottom: 1px solid var(--settings-rule);
 }
 .settings-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  min-height: 50px;
-  padding: 10px 15px;
+  gap: 16px;
+  min-height: 52px;
+  padding: 12px var(--settings-pad);
 }
 .settings-row + .settings-row, .settings-group > div + div:has(.agent-status) { border-top: 1px solid var(--settings-rule); }
 .settings-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -3082,8 +3083,8 @@ code {
 }
 .settings-view [aria-pressed='true'] {
   color: var(--ink);
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--ground));
+  border-color: var(--accent-line);
+  background: var(--accent-wash);
 }
 .settings-swatches button, .settings-custom { display: inline-flex; align-items: center; gap: 6px; }
 .settings-swatches button { padding: var(--settings-control-padding); }
@@ -3109,9 +3110,9 @@ code {
 .settings-theme small { color: var(--muted); margin-top: 0; }
 .settings-import { display: flex; flex-wrap: wrap; gap: 7px; padding: 11px 12px 0; }
 .settings-import input { flex: 1 1 170px; }
-.settings-help { margin: 11px 15px; color: var(--muted); font-size: 12px; }
+.settings-help { margin: 11px var(--settings-pad); color: var(--muted); font-size: 12px; }
 .settings-status { min-height: 1.45em; color: var(--accent); }
-.settings-action { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 15px 12px; }
+.settings-action { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 var(--settings-pad) 12px; }
 .settings-row + .settings-action { padding-top: 2px; }
 
 /* --- About pane and presets ---------------------------------------- */
@@ -3140,7 +3141,7 @@ code {
 .about-note { margin: 0; color: var(--muted); font-size: 12px; }
 .about-details {
   margin: 0;
-  padding: 12px 15px;
+  padding: 12px var(--settings-pad);
   border-top: 1px solid var(--settings-rule);
   font: 12px/1.55 var(--f-mono);
   color: var(--muted);
@@ -3153,8 +3154,8 @@ code {
   max-height: min(78vh, 760px);
   padding: 0;
   border: 1px solid var(--accent-line);
-  border-radius: 9px;
-  background: var(--ground);
+  border-radius: 0;
+  background: var(--panel);
   color: var(--ink);
 }
 .notices-sheet::backdrop { background: rgb(0 0 0 / 45%); }
@@ -3165,7 +3166,7 @@ code {
   flex-wrap: wrap;
   align-items: center;
   gap: 9px;
-  padding: 13px 15px;
+  padding: 13px var(--settings-pad);
   border-bottom: 1px solid var(--settings-rule);
   background: var(--ground);
 }
@@ -3179,17 +3180,17 @@ code {
 .notices-head input { flex: 1 1 160px; }
 .notices-summary {
   margin: 0;
-  padding: 9px 15px;
+  padding: 9px var(--settings-pad);
   border-bottom: 1px solid var(--settings-rule);
   color: var(--muted);
   font-size: 12px;
 }
-.notices-list { overflow: auto; max-height: calc(min(78vh, 760px) - 112px); padding: 4px 15px 14px; }
+.notices-list { overflow: auto; max-height: calc(min(78vh, 760px) - 112px); padding: 4px var(--settings-pad) 14px; }
 .notices-list h3 {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  margin: 15px 0 6px;
+  margin: var(--settings-pad) 0 6px;
   font: 500 11px/1.3 var(--f-mono);
   text-transform: uppercase;
   letter-spacing: .08em;
@@ -3213,7 +3214,7 @@ code {
   border-radius: 0;
   width: 100%;
   text-align: left;
-  padding-inline: 15px;
+  padding-inline: var(--settings-pad);
 }
 .agent-status:hover { background: var(--wash); }
 .agent-title, .agent-indicator { display: flex; align-items: center; gap: 9px; }
@@ -3255,7 +3256,7 @@ code {
   height: 30px;
   object-fit: cover;
 }
-.agent-detail { background: var(--settings-surface); padding: 8px 15px 12px; overflow-wrap: anywhere; }
+.agent-detail { background: var(--settings-surface); padding: 8px var(--settings-pad) 12px; overflow-wrap: anywhere; }
 .agent-detail p { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
 /* Updater output is whatever the CLI printed; cap it so a verbose log cannot
    push the rest of the pane off screen, and wrap rather than scroll sideways. */
@@ -3279,7 +3280,7 @@ code {
 /* The Skills tab: folder chips above a list of rows. The chips are filters, so
    their pressed state is the same rule the settings tabs use
    (.settings-view [aria-pressed='true']) rather than a second accent treatment. */
-.skills-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 15px 12px; }
+.skills-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 var(--settings-pad) 12px; }
 /* The Manage sheet: the notices sheet's box with four sections in it. Each
    section is a button over a body, not a <details>, because the count belongs on
    the heading row and a summary cannot carry it without a wrapper element. */
@@ -3291,12 +3292,12 @@ code {
   display: flex;
   flex-direction: column;
 }
-.integrations-scroll { flex: 1; overflow: auto; padding: 13px 15px 4px; }
+.integrations-scroll { flex: 1; overflow: auto; padding: 13px var(--settings-pad) 4px; }
 .integrations-intro { margin: 0 0 13px; color: var(--muted); font-size: 12px; }
 .integrations-addon {
   display: flex; align-items: flex-start; gap: 12px;
   margin-bottom: 13px; padding: 11px 12px;
-  border: 1px solid var(--settings-rule); border-radius: 7px;
+  border: 1px solid var(--settings-rule); border-radius: 0;
 }
 .integrations-addon span { display: grid; gap: 3px; }
 .integrations-addon small { color: var(--muted); font-size: 12px; }
@@ -3326,17 +3327,19 @@ code {
 .integrations-note { margin: 9px 0 0; color: var(--muted); font-size: 12px; }
 .integrations-foot {
   display: flex; align-items: center; gap: 9px;
-  padding: 11px 15px; border-top: 1px solid var(--settings-rule);
+  padding: 11px var(--settings-pad); border-top: 1px solid var(--settings-rule);
   background: var(--ground);
 }
 .integrations-foot .settings-status { margin: 0 auto 0 0; }
-.settings-convert { display: grid; gap: 9px; padding: 12px 15px; }
+.settings-convert { display: grid; gap: 9px; padding: 12px var(--settings-pad); }
 .settings-convert > label { display: grid; gap: 5px; }
 .settings-convert .settings-action { padding: 0; }
 .settings-convert .settings-inline { display: flex; align-items: center; gap: 5px; }
-.settings-members { display: flex; flex-wrap: wrap; gap: 10px 16px; padding: 10px 15px; }
+.settings-members { display: flex; flex-wrap: wrap; gap: 10px 16px; padding: 10px var(--settings-pad); }
 .settings-members label { display: inline-flex; align-items: center; gap: 5px; }
-.settings-view input[type='checkbox'] { accent-color: var(--accent); }
+.settings-view :is(input[type='checkbox'], input[type='range']) { accent-color: var(--accent); }
+/* An empty status line must not leave a gap at the foot of its group. */
+.settings-group .settings-status:empty { display: none; }
 .settings-view input:focus-visible, .settings-view button:focus-visible { outline-offset: -2px; }
 
 .dock-terminal-tab { display: flex; align-items: center; flex-shrink: 0; }
@@ -3600,7 +3603,7 @@ code {
 }
 .voice-level {
   height: 4px;
-  margin: 0 15px 10px;
+  margin: 0 var(--settings-pad) 10px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted) 22%, transparent);
   overflow: hidden;
@@ -3615,8 +3618,8 @@ code {
 }
 .voice-clip {
   display: block;
-  width: calc(100% - 30px);
-  margin: 0 15px 12px;
+  width: calc(100% - 2 * var(--settings-pad));
+  margin: 0 var(--settings-pad) 12px;
 }
 .voice-error {
   color: color-mix(in srgb, #ff6b81 82%, var(--ink));
@@ -3627,7 +3630,7 @@ code {
   display: grid;
   grid-template-columns: clamp(210px, 28%, 260px) minmax(0, 1fr);
   gap: 12px;
-  padding: 0 15px 15px;
+  padding: 0 var(--settings-pad) var(--settings-pad);
 }
 .voice-pane {
   display: flex;
@@ -3929,17 +3932,17 @@ html[data-zoom='fallback'] #root { zoom: var(--ui-scale, 1); }
 .settings-row input[type='number'] { width: 76px; text-align: right; }
 
 /* The scheduled-prompt form and the preset cards share the settings surface. */
-.settings-convert { display: grid; gap: 9px; padding: 12px 15px 4px; }
+.settings-convert { display: grid; gap: 9px; padding: 12px var(--settings-pad) 4px; }
 .settings-convert label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .settings-convert label.settings-inline { display: flex; align-items: center; gap: 7px; }
 .settings-convert input:not([type='checkbox']), .settings-convert select, .settings-convert textarea {
   width: 100%;
   font: inherit;
   color: var(--ink);
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  background: var(--settings-field);
   border: 1px solid var(--settings-rule);
-  border-radius: 6px;
-  padding: 7px 9px;
+  border-radius: 0;
+  padding: 7px 10px;
 }
 .settings-convert textarea { resize: vertical; }
 .settings-presets button { flex-direction: column; align-items: flex-start; gap: 2px; }
@@ -4503,7 +4506,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 /* Settings → Usage: one block per harness, read from its own session logs. */
 .usage-range { display: inline-flex; gap: 4px; flex-wrap: nowrap; flex-shrink: 0; }
 .usage-range button { padding: var(--settings-control-padding); }
-.usage-row { display: grid; gap: 6px; padding: 12px 15px; }
+.usage-row { display: grid; gap: 6px; padding: 12px var(--settings-pad); }
 .usage-row + .usage-row { border-top: 1px solid var(--settings-rule); }
 .usage-row header { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .usage-row header strong { font-weight: 600; }
@@ -4526,12 +4529,12 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .novaconnect-state { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; }
 .novaconnect-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--muted); opacity: .55; }
 .novaconnect-dot[data-online='true'] { background: #3fb950; opacity: 1; }
-.novaconnect-pairing { display: grid; gap: 4px; padding: 10px 15px; border-top: 1px solid var(--settings-rule, var(--line)); font-size: 12px; }
+.novaconnect-pairing { display: grid; gap: 4px; padding: 10px var(--settings-pad); border-top: 1px solid var(--settings-rule, var(--line)); font-size: 12px; }
 .novaconnect-menu .novaconnect-pairing { padding: 8px 0; }
 .novaconnect-pairing code { font: 600 26px/1.2 var(--f-mono); letter-spacing: .12em; color: var(--accent); }
 .novaconnect-pairing button { justify-self: start; }
 .novaconnect-devices { list-style: none; margin: 0; padding: 0; }
-.novaconnect-devices li { display: flex; align-items: center; gap: 10px; padding: 8px 15px; border-top: 1px solid var(--settings-rule, var(--line)); }
+.novaconnect-devices li { display: flex; align-items: center; gap: 10px; padding: 8px var(--settings-pad); border-top: 1px solid var(--settings-rule, var(--line)); }
 .novaconnect-menu .novaconnect-devices li { padding: 6px 0; }
 .novaconnect-devices li > span:nth-child(2) { flex: 1; min-width: 0; }
 .novaconnect-devices small { display: block; color: var(--muted); font-size: 11.5px; }

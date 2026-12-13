@@ -191,7 +191,8 @@ export function SpeakSettings({ preferences: p, update }: Props) {
             <strong>Read replies aloud</strong>
             <small>Reads each finished reply once. Nothing is read when a turn fails or is stopped.</small>
           </span>
-          <input type="checkbox" checked={p.speak} onChange={(event) => update({ speak: event.target.checked })} />
+          <input {...{ switch: '' }} className="settings-switch" type="checkbox" role="switch"
+            checked={p.speak} onChange={(event) => update({ speak: event.target.checked })} />
         </label>
 
         <label className="settings-row">

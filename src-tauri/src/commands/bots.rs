@@ -140,15 +140,14 @@ pub fn bot_save(draft: BotDraft, state: State<'_, AppState>) -> Result<Bot, AppE
 #[tauri::command]
 pub async fn bot_delete(id: String, state: State<'_, AppState>) -> Result<(), AppError> {
     let bots = bots(&state)?;
-    let manifest = std::env::var_os("USERPROFILE")
+    let computers = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(|home| {
-            PathBuf::from(home)
-                .join(".nova")
-                .join("computers")
-                .join(format!("bot-{id}.json"))
-        });
-    if id.chars().all(|c| c.is_ascii_alphanumeric()) && manifest.is_some_and(|path| path.exists()) {
+        .map(|home| PathBuf::from(home).join(".nova").join("computers"));
+    // The bot's own VM, or its seat in the shared one (`shared.json`).
+    let has_computer = computers.is_some_and(|dir| {
+        dir.join(format!("bot-{id}.json")).exists() || dir.join("shared.json").exists()
+    });
+    if id.chars().all(|c| c.is_ascii_alphanumeric()) && has_computer {
         // Its computer's disk is gigabytes; a broken one must not keep the bot.
         if let Err(error) = bots.computer(&id, "/computer delete").await {
             eprintln!("bot {id}: could not delete its computer: {error}");
