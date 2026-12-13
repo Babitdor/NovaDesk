@@ -314,7 +314,9 @@ pub fn bot_app_connected(
     bots.send(
         &id,
         Trigger::System {
-            text: format!("{toolkit} is now connected. Continue with what you were doing."),
+            text: format!(
+                "{toolkit} is now connected. Its actions are available at once: find them with COMPOSIO_SEARCH_TOOLS (name {toolkit} in the use_case), then continue with what you were doing."
+            ),
         },
     )
 }

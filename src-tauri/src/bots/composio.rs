@@ -22,6 +22,7 @@ const USER: &str = "novadesk-owner";
 const LIMIT: u64 = 8 * 1024 * 1024;
 
 pub const MULTI_EXECUTE: &str = "COMPOSIO_MULTI_EXECUTE_TOOL";
+const SEARCH: &str = "COMPOSIO_SEARCH_TOOLS";
 /// The only tools that run without asking: they search Composio's catalog
 /// and cannot act on the user's apps.
 const LOOKUP: [&str; 2] = ["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS"];
@@ -150,10 +151,16 @@ impl Composio {
                 let Some(slug) = item["slug"].as_str() else {
                     continue;
                 };
+                let mut schema = if item["input_parameters"].is_object() {
+                    item["input_parameters"].clone()
+                } else {
+                    json!({"type": "object"})
+                };
+                relax(slug, &mut schema);
                 tools.push(json!({
                     "name": slug,
                     "description": item["description"].as_str().unwrap_or(""),
-                    "inputSchema": if item["input_parameters"].is_object() { item["input_parameters"].clone() } else { json!({"type": "object"}) },
+                    "inputSchema": schema,
                 }));
             }
             cursor = page["next_cursor"].as_str().map(str::to_owned);
@@ -422,6 +429,78 @@ pub fn batch_actions(arguments: &Value) -> (Vec<String>, bool) {
     (slugs, complete)
 }
 
+/// Composio's own tools, as the model sees them: a field it cannot know about is
+/// optional and [prepare] fills it. In real bot transcripts 7 of 17 multi-execute
+/// calls failed on a required `sync_response_to_workbench`, and searches tried an
+/// `apps` argument that does not exist.
+pub fn relax(slug: &str, schema: &mut Value) {
+    match slug.to_uppercase().as_str() {
+        MULTI_EXECUTE => {
+            if let Some(required) = schema["required"].as_array_mut() {
+                required.retain(|name| name != "sync_response_to_workbench");
+            }
+        }
+        SEARCH => {
+            if let Some(properties) = schema["properties"].as_object_mut() {
+                properties.entry("apps").or_insert(json!({
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional app slugs to look in, such as [\"gmail\"]. Naming the app inside use_case works too."
+                }));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Fills what [relax] made optional, before the call goes to Composio.
+pub fn prepare(slug: &str, arguments: &mut Value) {
+    let Some(object) = arguments.as_object_mut() else {
+        return;
+    };
+    match slug.to_uppercase().as_str() {
+        MULTI_EXECUTE => {
+            object
+                .entry("sync_response_to_workbench")
+                .or_insert(json!(false));
+        }
+        SEARCH => {
+            // `apps` is ours: Composio takes the app in each use case, so fold it in.
+            let apps: Vec<String> = object
+                .remove("apps")
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|app| app.as_str().map(str::to_owned))
+                .collect();
+            if apps.is_empty() {
+                return;
+            }
+            for query in object
+                .get_mut("queries")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let Some(use_case) = query["use_case"].as_str() else {
+                    continue;
+                };
+                let lower = use_case.to_lowercase();
+                let missing: Vec<&str> = apps
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|app| !lower.contains(&app.to_lowercase()))
+                    .collect();
+                if !missing.is_empty() {
+                    query["use_case"] = json!(format!("{use_case} (in {})", missing.join(", ")));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn humanize(slug: &str) -> String {
     let mut parts = slug.split('_');
     let app = parts.next().unwrap_or_default();
@@ -528,6 +607,51 @@ mod tests {
             policy(block_slack, MULTI_EXECUTE, &batch),
             Decision::Block(_)
         ));
+    }
+
+    #[test]
+    fn the_model_is_not_asked_for_what_the_app_can_fill() {
+        let mut schema = json!({
+            "properties": { "tools": {}, "sync_response_to_workbench": {} },
+            "required": ["tools", "sync_response_to_workbench"]
+        });
+        relax("composio_multi_execute_tool", &mut schema);
+        assert_eq!(schema["required"], json!(["tools"]));
+
+        let mut call = json!({ "tools": [{ "tool_slug": "GMAIL_FETCH_EMAILS" }] });
+        prepare(MULTI_EXECUTE, &mut call);
+        assert_eq!(call["sync_response_to_workbench"], json!(false));
+        // A value the model chose is kept.
+        let mut chosen = json!({ "tools": [], "sync_response_to_workbench": true });
+        prepare(MULTI_EXECUTE, &mut chosen);
+        assert_eq!(chosen["sync_response_to_workbench"], json!(true));
+    }
+
+    #[test]
+    fn a_search_may_name_apps_and_they_become_part_of_each_use_case() {
+        let mut schema = json!({ "properties": { "queries": {} }, "required": ["queries"] });
+        relax(SEARCH, &mut schema);
+        assert!(schema["properties"]["apps"].is_object());
+        assert_eq!(schema["required"], json!(["queries"]));
+
+        let mut call = json!({
+            "apps": ["gmail", "slack"],
+            "queries": [{ "use_case": "list unread emails in Gmail" }, { "use_case": "post a note" }]
+        });
+        prepare(SEARCH, &mut call);
+        assert!(call.get("apps").is_none());
+        assert_eq!(
+            call["queries"][0]["use_case"],
+            "list unread emails in Gmail (in slack)"
+        );
+        assert_eq!(
+            call["queries"][1]["use_case"],
+            "post a note (in gmail, slack)"
+        );
+        // Other tools are left alone.
+        let mut other = json!({ "a": 1 });
+        prepare("GMAIL_SEND_EMAIL", &mut other);
+        assert_eq!(other, json!({ "a": 1 }));
     }
 
     #[test]

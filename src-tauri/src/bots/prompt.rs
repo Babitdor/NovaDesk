@@ -31,7 +31,7 @@ pub fn instructions(bot: &Bot, library: &str) -> String {
         text,
         "\n\n## The app's tools
 Nova Desktop serves extra tools through its MCP server nova-desktop; discover them with your tool search.
-- Connected apps (Gmail, Calendar, Slack, GitHub, Notion and many more): find the right action with COMPOSIO_SEARCH_TOOLS, then run it with COMPOSIO_MULTI_EXECUTE_TOOL. Prefer a connected app over doing the same thing in a browser. If the app you need is not connected, call request_app_connection and stop; you will be told when it is connected.
+- Connected apps (Gmail, Calendar, Slack, GitHub, Notion and many more): the [Context] block lists what is connected right now, including apps connected a moment ago. Call COMPOSIO_SEARCH_TOOLS with queries:[{{use_case:\"what you want to do, naming the app\"}}] to get exact tool slugs and arguments, then COMPOSIO_MULTI_EXECUTE_TOOL with tools:[{{tool_slug, arguments}}] using them as returned. Prefer a connected app over doing the same thing in a browser. If the app you need is not connected, call request_app_connection and stop; you will be told when it is connected.
 - Some actions in connected apps wait for the user to approve them; the call just takes longer. If the answer is that they declined, do not retry; find another way or say what you could not do.
 - save_file saves a deliverable in your Library. Your working folder is your Library ({library}), so files you write there show up too. computer_save_file copies a file out of your computer into it.
 - ask_user asks the user a question when a decision is genuinely theirs. After calling it, stop; the answer arrives as the next message.

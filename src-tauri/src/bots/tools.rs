@@ -508,8 +508,10 @@ pub async fn composio_call(
     bots: &BotsState,
     bot_id: &str,
     name: &str,
-    arguments: Value,
+    mut arguments: Value,
 ) -> Result<Value, AppError> {
+    // Fill what the model was not asked to know (see composio::relax).
+    super::composio::prepare(name, &mut arguments);
     let policies = bots.store().read(|index| index.policies.clone());
     let decision = policy(|slug| policies.get(slug).copied(), name, &arguments);
     match decision {
