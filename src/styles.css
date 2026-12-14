@@ -4574,8 +4574,16 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 
 /* ask_user: an agent's question above the composer. */
 .ask-user-from { display: block; font: 500 10.5px/1.3 var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--accent); }
-.ask-user-question { margin: 4px 0 8px; font-size: 15px; font-weight: 600; }
-.ask-user-question p { margin: 0; }
+/* The body scrolls; the Answer/Skip row never does, so a long question can't
+   push the buttons out of reach. */
+.approval.ask-user { overflow: hidden; }
+.ask-user-body { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.ask-user-body > * { min-width: 0; max-width: 100%; flex: none; }
+.ask-user-question { margin: 4px 0 0; font: 600 15px/1.45 var(--f-body, inherit); color: var(--ink); overflow-wrap: break-word; }
+.ask-user-question > .markdown > :first-child { margin-top: 0; }
+.ask-user-question > .markdown > :last-child { margin-bottom: 0; }
+.ask-user-question pre { max-width: 100%; max-height: 22vh; font-weight: 400; font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-user .approval-options { width: 100%; max-height: none; overflow: visible; }
 .ask-user textarea { width: 100%; resize: vertical; font: inherit; }
 
 /* bots ------------------------------------------------------------- */

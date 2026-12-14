@@ -22,8 +22,11 @@ export function AskUser({ question, agent, onAnswer }: {
       event.preventDefault()
       if (reply.answer) onAnswer(reply)
     }}>
+      <div className="ask-user-body">
       <small className="ask-user-from">{agent} asks</small>
-      <h2 id={title} className="ask-user-question"><Markdown text={question.question} /></h2>
+      {/* A div, not an h2: the question is Markdown, and block content (code, lists)
+          inside a heading inherits the 22px display face and breaks the layout. */}
+      <div id={title} role="heading" aria-level={2} className="ask-user-question"><Markdown text={question.question} /></div>
       {question.options.length > 0 && <div className="approval-options" role="group"
         aria-label={question.multiple ? 'Choose any that apply' : 'Choose one'}>
         {question.options.map((option, index) => (
@@ -49,6 +52,7 @@ export function AskUser({ question, agent, onAnswer }: {
             }
           }} />
       </label>}
+      </div>
       <div className="approval-actions">
         <button type="submit" className="approve" disabled={!reply.answer}>Answer</button>
         <button type="button" onClick={() => onAnswer(null)}>Skip</button>
