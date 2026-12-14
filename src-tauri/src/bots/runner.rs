@@ -100,21 +100,36 @@ impl Trigger {
 /// Appends an entry and shows it on the page.
 pub fn record(bots: &BotsState, bot: &Bot, entry: Entry) {
     if let Entry::Card { card } = &entry {
-        let title = match card["type"].as_str() {
-            Some("approval") => "Approval needed",
-            Some("connect") => "Connect an app",
-            _ => "Question for you",
-        };
-        tell_phones(bots, bot, title);
+        let (title, kind) = card_notice(card);
+        tell_phones(bots, bot, &title, None, kind);
     }
     let _ = bots.store().append(&bot.id, bot.generation, &entry);
     emit(bots, json!({ "botId": bot.id, "entry": entry }));
 }
 
+/// What a card asks, in words: its type and the action, never the detail or the
+/// reason (the notice crosses Expo's servers).
+fn card_notice(card: &serde_json::Value) -> (String, &'static str) {
+    match card["type"].as_str() {
+        Some("approval") => (
+            format!("Approve: {}", card["title"].as_str().unwrap_or("an action")),
+            "approval",
+        ),
+        Some("connect") => (
+            format!("Connect {}", card["name"].as_str().unwrap_or("an app")),
+            "connect",
+        ),
+        _ => ("Question for you".into(), "question"),
+    }
+}
+
 /// The phones hear what needs the owner, with the bot's name (relay::notify).
-fn tell_phones(bots: &BotsState, bot: &Bot, title: &str) {
+fn tell_phones(bots: &BotsState, bot: &Bot, title: &str, body: Option<&str>, kind: &str) {
     if let Some(app) = bots.app() {
-        crate::tools::relay::notify(&app, title, &bot.name, "bots", &bot.id);
+        let body = body
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{} · Bots", bot.name));
+        crate::tools::relay::notify(&app, title, &body, "bots", &bot.id, kind);
     }
 }
 
@@ -281,20 +296,31 @@ async fn run_turn(bots: &BotsState, bot_id: &str, trigger: Trigger) {
             FinishReason::Failed => bots.finish_run(run, "failed", &said),
         }
     }
+    // Title, what it was about, and the kind of update; a routine with nothing to
+    // tell does not buzz the phone.
+    let routine = format!("{} · Scheduled routine", bot.name);
     let done = match (&trigger, reason) {
-        (Trigger::User { .. }, FinishReason::Completed) => Some(format!("{} replied", bot.name)),
-        // A routine with nothing to tell does not buzz the phone.
+        (Trigger::User { .. }, FinishReason::Completed) => Some((
+            format!("{} replied", bot.name),
+            "Reply to your message · Bots".to_owned(),
+            "done",
+        )),
         (Trigger::Routine { .. }, FinishReason::Completed) if quiet => None,
         (Trigger::Routine { name, .. }, FinishReason::Completed) => {
-            Some(format!("Routine done: {name}"))
+            Some((format!("Routine done: {name}"), routine, "done"))
         }
-        (Trigger::User { .. } | Trigger::Routine { .. }, FinishReason::Failed) => {
-            Some(format!("{} could not finish", bot.name))
+        (Trigger::User { .. }, FinishReason::Failed) => Some((
+            format!("{} could not finish", bot.name),
+            "Your message · Bots".to_owned(),
+            "failed",
+        )),
+        (Trigger::Routine { name, .. }, FinishReason::Failed) => {
+            Some((format!("Routine failed: {name}"), routine, "failed"))
         }
         _ => None,
     };
-    if let Some(title) = done {
-        tell_phones(bots, &bot, &title);
+    if let Some((title, body, kind)) = done {
+        tell_phones(bots, &bot, &title, Some(&body), kind);
     }
     goal_next(bots, &bot, &turn_id, reason, quiet);
     // A session id that no longer resumes fails at boot every time; start the
@@ -513,7 +539,9 @@ fn sink(bots: BotsState, bot: Bot, turn: String) -> Channel<AgentEvent> {
             return Ok(());
         }
         if let AgentEvent::ApprovalRequired {
-            kind, interrupt_id, ..
+            kind,
+            interrupt_id,
+            payload,
         } = &event
         {
             // Auto-approve: answered here, so no card, no notification and nothing stored.
@@ -532,15 +560,8 @@ fn sink(bots: BotsState, bot: Bot, turn: String) -> Channel<AgentEvent> {
                 });
                 return Ok(());
             }
-            tell_phones(
-                &bots,
-                &bot,
-                if kind == "question" {
-                    "Question for you"
-                } else {
-                    "Approval needed"
-                },
-            );
+            let (title, class) = crate::tools::relay::notice(kind, payload);
+            tell_phones(&bots, &bot, &title, None, class);
             bots.note_interrupt(&bot.id, &event);
         }
         if super::store::persisted(&event) {
@@ -564,6 +585,26 @@ fn sink(bots: BotsState, bot: Bot, turn: String) -> Channel<AgentEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_is_worded_by_its_type_and_action_not_its_detail_or_reason() {
+        let approval = json!({ "type": "approval", "title": "Gmail: send email",
+            "detail": "to: ceo@example.com", "asks": ["GMAIL_SEND_EMAIL"] });
+        assert_eq!(
+            card_notice(&approval),
+            ("Approve: Gmail: send email".to_owned(), "approval")
+        );
+        let connect = json!({ "type": "connect", "name": "Gmail", "reason": "to read your mail" });
+        assert_eq!(
+            card_notice(&connect),
+            ("Connect Gmail".to_owned(), "connect")
+        );
+        let question = json!({ "type": "question", "question": "which account?" });
+        assert_eq!(
+            card_notice(&question),
+            ("Question for you".to_owned(), "question")
+        );
+    }
 
     #[test]
     fn the_model_gets_framing_and_the_transcript_gets_the_words() {

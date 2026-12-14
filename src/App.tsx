@@ -29,7 +29,7 @@ import { REVIEWER_SYSTEM, migrateCouncil, runCouncil, type CouncilPorts, type Co
 import { compressedPrompt, describeCompression, parseCompression, withCompression } from './lib/compression'
 import { transcriptMarkdown } from './lib/transcript'
 import { tallyByAgent } from './lib/usage'
-import { lastReply, notifyPhones, publishNovaConnect } from './lib/novaconnect'
+import { lastReply, notifyPhones, publishNovaConnect, type PhoneEvent } from './lib/novaconnect'
 import {
   CREW, addressedCrew, crewPrompt, parseRetry, speakerName, systemPrompt, teamOrder,
   type CrewMode, type CrewRole, type CrewSpeaker, type Handoff,
@@ -143,18 +143,20 @@ export default function App() {
   // An approval waits a moment first: one the approval mode answers itself never buzzes the phone.
   const phoneWaits = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const tellPhones = (chatId: string, event: AgentEvent, finishes = true) => {
-    const send = (title: string) => void notifyPhones(title, chatsRef.current.find((chat) => chat.id === chatId)?.title || 'NovaDesk', chatId)
+    const chat = chatsRef.current.find((entry) => entry.id === chatId)
+    const body = (chat?.title || 'NovaDesk') + (chat?.agent ? ' · ' + (AGENTS[chat.agent]?.name ?? chat.agent) : '')
+    const send = (kind: PhoneEvent, payload: unknown = {}) => void notifyPhones(kind, payload, body, chatId)
     if (event.type === 'approvalResolved') {
       clearTimeout(phoneWaits.current.get(event.interruptId))
       phoneWaits.current.delete(event.interruptId)
     } else if (event.type === 'approvalRequired') {
-      const title = event.kind === 'question' ? 'Question for you' : event.kind === 'plan' ? 'Plan ready for review' : 'Approval needed'
+      const kind: PhoneEvent = event.kind === 'question' || event.kind === 'plan' ? event.kind : 'tool'
       phoneWaits.current.set(event.interruptId, setTimeout(() => {
         phoneWaits.current.delete(event.interruptId)
-        send(title)
+        send(kind, event.payload)
       }, 2000))
     } else if (event.type === 'turnFinished' && finishes && event.reason !== 'cancelled') {
-      send(event.reason === 'completed' ? 'Task finished' : 'Task failed')
+      send(event.reason === 'completed' ? 'done' : 'failed')
     }
   }
   const activeIdRef = useRef('')

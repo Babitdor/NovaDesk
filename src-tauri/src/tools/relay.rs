@@ -805,10 +805,99 @@ fn state_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
         .join(STATE_FILE))
 }
 
-/// Tells the phones that asked, through Expo's push service: only the event,
-/// a task or bot name and where to open leave the encrypted link. Nothing is
-/// sent while the window has focus: you are already here.
-pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, tab: &str, item: &str) {
+/// Which Android channel a notification uses: what needs the owner is loud, an
+/// update (a task finished or failed) is quiet, so a phone can mute one and keep the other.
+fn channel_for(kind: &str) -> &'static str {
+    if matches!(kind, "done" | "failed") {
+        "nova-updates"
+    } else {
+        "nova"
+    }
+}
+
+/// One Expo push message. `kind` rides in the data and picks the channel.
+fn push_message(
+    token: &str,
+    computer: &str,
+    (title, body): (&str, &str),
+    (tab, item, kind): (&str, &str, &str),
+) -> Value {
+    let clip = |text: &str| text.chars().take(120).collect::<String>();
+    json!({
+        "to": token, "title": clip(title), "body": clip(body),
+        "sound": "default",
+        "priority": if channel_for(kind) == "nova" { "high" } else { "normal" },
+        "channelId": channel_for(kind),
+        "data": { "computer": computer, "tab": tab, "item": item, "kind": kind },
+    })
+}
+
+/// What a phone is told about an event, in words: its type and the kind of action
+/// asked for, never the content (a command, a path, a question) because the notice
+/// crosses Expo's servers. Returns the title and the kind of notification.
+pub fn notice(event: &str, payload: &Value) -> (String, &'static str) {
+    match event {
+        "question" => ("Question for you".into(), "question"),
+        "plan" => ("Plan ready for review".into(), "plan"),
+        "done" => ("Task finished".into(), "done"),
+        "failed" => ("Task failed".into(), "failed"),
+        _ => {
+            let names: Vec<&str> = payload["action_requests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|action| action["name"].as_str())
+                .collect();
+            let title = match action_summary(&names).as_str() {
+                "" => "Approval needed".to_owned(),
+                what => format!("Approve: {what}"),
+            };
+            (title, "approval")
+        }
+    }
+}
+
+/// "run a command", "run a command and change files", "a, b +2 more".
+fn action_summary(names: &[&str]) -> String {
+    let mut labels: Vec<String> = Vec::new();
+    for name in names {
+        let label = action_label(name);
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    match labels.len() {
+        0 => String::new(),
+        1 | 2 => labels.join(" and "),
+        more => format!("{}, {} +{} more", labels[0], labels[1], more - 2),
+    }
+}
+
+/// A tool's name as a phrase; an unknown one is named as it is.
+fn action_label(name: &str) -> String {
+    let tool = name.rsplit("__").next().unwrap_or(name); // mcp__server__tool
+    let lower = tool.to_ascii_lowercase();
+    match lower.as_str() {
+        "execute" | "shell" | "bash" | "powershell" | "run_shell_command" => "run a command".into(),
+        "write_file" | "edit_file" | "multiedit" | "apply_patch" | "notebookedit" => {
+            "change files".into()
+        }
+        "fetch_url" | "webfetch" | "web_fetch" => "open a web page".into(),
+        "web_search" | "websearch" => "search the web".into(),
+        "task" | "start_async_task" | "summon_agent" | "agent" => "start a helper agent".into(),
+        "computer_action" | "computer_save_file" | "computer_screenshot" => {
+            "use the computer".into()
+        }
+        _ if lower.starts_with("composio_") => "use your connected apps".into(),
+        _ => format!("use {}", tool.chars().take(40).collect::<String>()),
+    }
+}
+
+/// Tells the phones that asked, through Expo's push service: the event's type,
+/// a task or bot name and where to open leave the encrypted link (see [notice]
+/// for what is never in it). Nothing is sent while the window has focus: you
+/// are already here.
+pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, tab: &str, item: &str, kind: &str) {
     use tauri::Manager;
     let here = app
         .get_webview_window(crate::tools::dispatch::MAIN)
@@ -817,7 +906,6 @@ pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, tab: &str, item: 
     let Some(host) = RUNNING.lock().expect("relay").clone().filter(|_| !here) else {
         return;
     };
-    let clip = |text: &str| text.chars().take(120).collect::<String>();
     let messages: Vec<Value> = host
         .data
         .lock()
@@ -826,11 +914,12 @@ pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, tab: &str, item: 
         .values()
         .filter_map(|device| device.push.as_ref())
         .map(|push| {
-            json!({
-                "to": push.token, "title": clip(title), "body": clip(body),
-                "sound": "default", "priority": "high", "channelId": "nova",
-                "data": { "computer": push.computer, "tab": tab, "item": item },
-            })
+            push_message(
+                &push.token,
+                &push.computer,
+                (title, body),
+                (tab, item, kind),
+            )
         })
         .collect();
     if messages.is_empty() {
@@ -977,6 +1066,85 @@ async fn confirm(app: &tauri::AppHandle, name: &str, platform: &str, code: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_is_worded_by_its_type_and_kind_of_action_never_its_content() {
+        let tool = json!({ "action_requests": [
+            { "name": "execute", "args": { "command": "rm -rf /secret", "name": "private" } },
+        ]});
+        assert_eq!(
+            notice("tool", &tool),
+            ("Approve: run a command".to_owned(), "approval")
+        );
+        let many = json!({ "action_requests": [
+            { "name": "execute" }, { "name": "edit_file" }, { "name": "write_file" },
+            { "name": "fetch_url" }, { "name": "mcp__github__create_issue" },
+        ]});
+        assert_eq!(
+            notice("tool", &many).0,
+            "Approve: run a command, change files +2 more"
+        );
+        assert_eq!(
+            notice("tool", &json!({})),
+            ("Approval needed".to_owned(), "approval")
+        );
+        assert_eq!(
+            notice("plan", &json!({ "plan": "drop the billing tables" })),
+            ("Plan ready for review".to_owned(), "plan")
+        );
+        assert_eq!(
+            notice("question", &json!({ "question": "which customer?" })).0,
+            "Question for you"
+        );
+        assert_eq!(
+            notice("done", &json!({})),
+            ("Task finished".to_owned(), "done")
+        );
+        assert_eq!(notice("failed", &json!({})).1, "failed");
+    }
+
+    #[test]
+    fn tool_names_read_as_phrases() {
+        assert_eq!(action_label("PowerShell"), "run a command");
+        assert_eq!(
+            action_label("mcp__github__create_issue"),
+            "use create_issue"
+        );
+        assert_eq!(
+            action_label("nova-desktop__COMPOSIO_MULTI_EXECUTE_TOOL"),
+            "use your connected apps"
+        );
+        assert_eq!(
+            action_label(&"x".repeat(80)),
+            format!("use {}", "x".repeat(40))
+        );
+        assert_eq!(action_summary(&["write_file", "edit_file"]), "change files");
+    }
+
+    #[test]
+    fn requests_are_loud_and_updates_are_quiet() {
+        let request = push_message(
+            "t",
+            "c1",
+            ("Approve: run a command", "Fix"),
+            ("desk", "i", "approval"),
+        );
+        assert_eq!(request["channelId"], "nova");
+        assert_eq!(request["priority"], "high");
+        assert_eq!(request["data"]["kind"], "approval");
+        let update = push_message("t", "c1", ("Task finished", "Fix"), ("desk", "i", "done"));
+        assert_eq!(update["channelId"], "nova-updates");
+        assert_eq!(update["priority"], "normal");
+        assert_eq!(update["data"]["item"], "i");
+        let long = push_message(
+            "t",
+            "c1",
+            (&"a".repeat(300), &"b".repeat(300)),
+            ("desk", "i", "done"),
+        );
+        assert_eq!(long["title"].as_str().unwrap().chars().count(), 120);
+        assert_eq!(long["body"].as_str().unwrap().chars().count(), 120);
+    }
 
     fn range(from: u8) -> [u8; 32] {
         std::array::from_fn(|i| from + i as u8)

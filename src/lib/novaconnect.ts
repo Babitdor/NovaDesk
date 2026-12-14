@@ -21,7 +21,11 @@ export type NovaConnectSnapshot = {
   taskId: string; title: string; state: 'idle' | 'running'; agent: string; lastReply: string; waiting: boolean
 }
 
-export const notifyPhones = (title: string, body: string, item: string) => invoke('novaconnect_notify', { title, body, item }).catch(() => {})
+/// Rust words the notice from the event and its payload (what kind of action is asked for, never its
+/// content: the notice crosses Expo's servers); `body` is the task's name and where it runs.
+export type PhoneEvent = 'tool' | 'plan' | 'question' | 'done' | 'failed'
+export const notifyPhones = (event: PhoneEvent, payload: unknown, body: string, item: string) =>
+  invoke('novaconnect_notify', { event, payload, body, item }).catch(() => {})
 export const novaConnectStatus = () => invoke<NovaConnectStatus>('novaconnect_status')
 export const setNovaConnect = (enabled: boolean, port?: number) => invoke<NovaConnectStatus>('novaconnect_set_enabled', { enabled, port })
 export const pairNovaConnect = () => invoke<NovaConnectStatus>('novaconnect_pair')

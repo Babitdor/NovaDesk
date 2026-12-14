@@ -16,8 +16,15 @@ fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
 
 /// A task needs you or is done: tells the paired phones (see relay::notify).
 #[tauri::command]
-pub fn novaconnect_notify(title: String, body: String, item: String, app: AppHandle) {
-    crate::tools::relay::notify(&app, &title, &body, "desk", &item);
+pub fn novaconnect_notify(
+    event: String,
+    payload: Option<serde_json::Value>,
+    body: String,
+    item: String,
+    app: AppHandle,
+) {
+    let (title, kind) = crate::tools::relay::notice(&event, &payload.unwrap_or_default());
+    crate::tools::relay::notify(&app, &title, &body, "desk", &item, kind);
 }
 
 #[tauri::command]
