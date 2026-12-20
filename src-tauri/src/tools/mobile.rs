@@ -43,6 +43,8 @@ const ALLOWED: [&str; 10] = [
     "pin_task",
     "archive_task",
 ];
+/// A task's modes (Plan, reply compression, team), read and set from the phone.
+const MODE_CALLS: [&str; 2] = ["read_modes", "set_mode"];
 /// What one reply to a phone may hold: the relay carries frames of at most
 /// 256 KiB, and sealing (JSON, then base64) grows a reply by about 1.8 times.
 const PHONE_BYTES: usize = 120_000;
@@ -271,6 +273,16 @@ async fn reply(call: &Value, app: &AppHandle, state: &AppState) -> Value {
             }
             if name == "respond_approval" {
                 let body = match respond_approval(state, &arguments).await {
+                    Ok(value) => tool_content(value, false),
+                    Err(err) => tool_content(json!(err.to_string()), true),
+                };
+                return result_body(id, body);
+            }
+            // The window owns these. They are not in TOOLS: an agent must never be able
+            // to change its own modes (leaving Plan mode, say), only a paired phone.
+            if MODE_CALLS.contains(&name) {
+                let outcome = crate::tools::frontend::ask(app, &state.tools, name, arguments).await;
+                let body = match outcome {
                     Ok(value) => tool_content(value, false),
                     Err(err) => tool_content(json!(err.to_string()), true),
                 };
@@ -514,5 +526,12 @@ mod tests {
             );
         }
         assert!(!ALLOWED.contains(&"browser_type"));
+        // Agents call tools through TOOLS: the modes must not be reachable there.
+        for name in MODE_CALLS {
+            assert!(
+                !crate::tools::TOOLS.iter().any(|tool| tool.id == name),
+                "{name}"
+            );
+        }
     }
 }

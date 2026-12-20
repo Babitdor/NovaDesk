@@ -48,6 +48,7 @@ import { MAX_CHATS, createChat, forkChat, startChat, load, routeEvent, save, tas
 import { startToolBridge, type ToolHandler } from './lib/toolBridge'
 import type { BrowserTarget } from './components/BrowserPane'
 import { setDisabledSkills } from './lib/tools'
+import { changeMode, phoneModes, type ModeState } from './lib/phoneModes'
 import { taskTools } from './lib/tasks'
 import { advance, dueAfterThread, dueSchedules, promptFor, withinLimit } from './lib/scheduler'
 import { playbackSnapshot, subscribePlayback, turnSpeech, stopSpeaking } from './lib/speak'
@@ -1325,6 +1326,23 @@ export default function App() {
           setNotice(`“${title}” is asking you a question.`)
         }
         return new Promise<QuestionAnswer>((resolve) => questionReplies.current.set(question.id, resolve))
+      }
+      // NovaConnect's mode pill. Rust lets only a paired phone ask for these, never an agent.
+      if (name === 'read_modes' || name === 'set_mode') {
+        const chat = chats.find((entry) => entry.id === args.taskId)
+        if (!chat) throw new Error('That task is gone.')
+        const working = (id: string) => live.current?.chatId === id || crewRun.current?.chatId === id || Boolean(backgroundTurnFor(id))
+        const state: ModeState = {
+          approvalMode: preferences.approvalMode, compression: preferences.compression,
+          crew: chat.crew, council: Boolean(chat.council),
+          agent: chat.agent ?? recommendedAgent(preferences, workspace?.root),
+          busy: working(chat.id), anyBusy: Boolean(live.current || crewRun.current || backgroundLive.current.size),
+        }
+        if (name === 'read_modes') return { modes: phoneModes(state) }
+        const patch = changeMode(state, args.id, args.value)
+        if (patch.preferences) update(patch.preferences)
+        if (patch.chat) setChats((previous) => previous.map((entry) => entry.id === chat.id ? { ...entry, ...patch.chat } : entry))
+        return { modes: phoneModes({ ...state, ...patch.preferences, ...patch.chat }) }
       }
       if (name !== 'open_browser') return tasks(name, args)
       if (typeof args.url !== 'string') throw new Error('url is required')
