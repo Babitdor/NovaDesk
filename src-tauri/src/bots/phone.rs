@@ -57,6 +57,7 @@ const NAMES: &[&str] = &[
     "bot_voices",
     "blob_read",
     "upload",
+    "transcribe",
 ];
 
 /// Base64 characters per piece: a piece and its envelope stay inside one relay
@@ -169,6 +170,11 @@ async fn run(name: &str, a: &Value, app: &AppHandle) -> Result<Value, AppError> 
         "bot_voices" => to(crate::commands::speak::speak_installed(app.clone())?),
         "blob_read" => blob_read(a),
         "upload" => upload(a),
+        // Speech to text for the composer: the words come back, nothing is sent.
+        "transcribe" => {
+            let text = transcribe(app, &take(&UPLOADS, &get::<String>(a, "audio")?)?).await?;
+            Ok(json!({ "text": text }))
+        }
         _ => Err(AppError::Agent(
             "that tool is not available to phones".into(),
         )),
