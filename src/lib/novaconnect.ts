@@ -24,8 +24,9 @@ export type NovaConnectSnapshot = {
 /// Rust words the notice from the event and its payload (what kind of action is asked for, never its
 /// content: the notice crosses Expo's servers); `body` is the task's name and where it runs.
 export type PhoneEvent = 'tool' | 'plan' | 'question' | 'done' | 'failed'
-export const notifyPhones = (event: PhoneEvent, payload: unknown, body: string, item: string) =>
-  invoke('novaconnect_notify', { event, payload, body, item }).catch(() => {})
+/// `interrupt` names a pending tool approval, which the phone can then answer from the notification.
+export const notifyPhones = (event: PhoneEvent, payload: unknown, body: string, item: string, interrupt?: string) =>
+  invoke('novaconnect_notify', { event, payload, body, item, interrupt }).catch(() => {})
 export const novaConnectStatus = () => invoke<NovaConnectStatus>('novaconnect_status')
 export const setNovaConnect = (enabled: boolean, port?: number) => invoke<NovaConnectStatus>('novaconnect_set_enabled', { enabled, port })
 export const pairNovaConnect = () => invoke<NovaConnectStatus>('novaconnect_pair')

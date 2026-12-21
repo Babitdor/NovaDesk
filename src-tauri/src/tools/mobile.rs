@@ -11,7 +11,8 @@
 //! `call` is the same phone surface for both transports: this LAN endpoint
 //! and the end-to-end encrypted relay (`relay.rs`). It adds the task's pending
 //! tool and plan approvals to `read_task`, and `respond_approval` to answer
-//! them, so a phone never needs auto-approve.
+//! them, so a phone never needs auto-approve. The window adds the task's open
+//! ask_user questions (`questions`), which `answer_question` answers.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -44,7 +45,7 @@ const ALLOWED: [&str; 10] = [
     "archive_task",
 ];
 /// A task's modes (Plan, reply compression, team), read and set from the phone.
-const MODE_CALLS: [&str; 2] = ["read_modes", "set_mode"];
+const MODE_CALLS: [&str; 3] = ["read_modes", "set_mode", "answer_question"];
 /// What one reply to a phone may hold: the relay carries frames of at most
 /// 256 KiB, and sealing (JSON, then base64) grows a reply by about 1.8 times.
 const PHONE_BYTES: usize = 120_000;
@@ -308,7 +309,17 @@ async fn reply(call: &Value, app: &AppHandle, state: &AppState) -> Value {
                 Ok(mut value) => {
                     if name == "read_task" && value.is_object() {
                         let task = task.or_else(|| value["taskId"].as_str().map(str::to_owned));
-                        value["approvals"] = approvals(state, task.as_deref().unwrap_or_default());
+                        let task = task.unwrap_or_default();
+                        value["approvals"] = approvals(state, &task);
+                        // ask_user questions live in the window; a window that cannot say has none.
+                        value["questions"] = crate::tools::frontend::ask(
+                            app,
+                            &state.tools,
+                            "phone_questions",
+                            json!({ "taskId": task }),
+                        )
+                        .await
+                        .unwrap_or_else(|_| json!([]));
                         fit_for_phone(&mut value, offset);
                     }
                     tool_content(value, false)
@@ -390,8 +401,7 @@ fn phone_commands() -> Vec<Value> {
     commands
 }
 
-/// Tool and plan decisions a task is waiting on. A question needs typing, so it
-/// stays on the computer.
+/// Tool and plan decisions a task is waiting on. Questions come from the window.
 fn approvals(state: &AppState, task: &str) -> Value {
     let list: Vec<Value> = state
         .permissions

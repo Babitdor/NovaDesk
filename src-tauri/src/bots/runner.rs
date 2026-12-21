@@ -129,7 +129,7 @@ fn tell_phones(bots: &BotsState, bot: &Bot, title: &str, body: Option<&str>, kin
         let body = body
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{} · Bots", bot.name));
-        crate::tools::relay::notify(&app, title, &body, "bots", &bot.id, kind);
+        crate::tools::relay::notify(&app, title, &body, ("bots", &bot.id, kind, ""));
     }
 }
 

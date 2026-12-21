@@ -815,21 +815,28 @@ fn channel_for(kind: &str) -> &'static str {
     }
 }
 
-/// One Expo push message. `kind` rides in the data and picks the channel.
+/// One Expo push message. `kind` rides in the data and picks the channel. A tool
+/// approval's id makes it an "approval" notification, with Approve and Deny buttons:
+/// the id alone answers nothing, only a paired phone's call over the relay does.
 fn push_message(
     token: &str,
     computer: &str,
     (title, body): (&str, &str),
-    (tab, item, kind): (&str, &str, &str),
+    (tab, item, kind, approval): (&str, &str, &str, &str),
 ) -> Value {
     let clip = |text: &str| text.chars().take(120).collect::<String>();
-    json!({
+    let mut message = json!({
         "to": token, "title": clip(title), "body": clip(body),
         "sound": "default",
         "priority": if channel_for(kind) == "nova" { "high" } else { "normal" },
         "channelId": channel_for(kind),
         "data": { "computer": computer, "tab": tab, "item": item, "kind": kind },
-    })
+    });
+    if !approval.is_empty() {
+        message["categoryId"] = json!("approval");
+        message["data"]["approval"] = json!(approval);
+    }
+    message
 }
 
 /// What a phone is told about an event, in words: its type and the kind of action
@@ -897,7 +904,12 @@ fn action_label(name: &str) -> String {
 /// a task or bot name and where to open leave the encrypted link (see [notice]
 /// for what is never in it). Nothing is sent while the window has focus: you
 /// are already here.
-pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, tab: &str, item: &str, kind: &str) {
+pub fn notify(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    (tab, item, kind, approval): (&str, &str, &str, &str),
+) {
     use tauri::Manager;
     let here = app
         .get_webview_window(crate::tools::dispatch::MAIN)
@@ -918,7 +930,7 @@ pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, tab: &str, item: 
                 &push.token,
                 &push.computer,
                 (title, body),
-                (tab, item, kind),
+                (tab, item, kind, approval),
             )
         })
         .collect();
@@ -1127,20 +1139,28 @@ mod tests {
             "t",
             "c1",
             ("Approve: run a command", "Fix"),
-            ("desk", "i", "approval"),
+            ("desk", "i", "approval", "[\"t\",\"i\"]"),
         );
         assert_eq!(request["channelId"], "nova");
         assert_eq!(request["priority"], "high");
         assert_eq!(request["data"]["kind"], "approval");
-        let update = push_message("t", "c1", ("Task finished", "Fix"), ("desk", "i", "done"));
+        assert_eq!(request["categoryId"], "approval");
+        assert_eq!(request["data"]["approval"], "[\"t\",\"i\"]");
+        let update = push_message(
+            "t",
+            "c1",
+            ("Task finished", "Fix"),
+            ("desk", "i", "done", ""),
+        );
         assert_eq!(update["channelId"], "nova-updates");
         assert_eq!(update["priority"], "normal");
         assert_eq!(update["data"]["item"], "i");
+        assert!(update.get("categoryId").is_none());
         let long = push_message(
             "t",
             "c1",
             (&"a".repeat(300), &"b".repeat(300)),
-            ("desk", "i", "done"),
+            ("desk", "i", "done", ""),
         );
         assert_eq!(long["title"].as_str().unwrap().chars().count(), 120);
         assert_eq!(long["body"].as_str().unwrap().chars().count(), 120);

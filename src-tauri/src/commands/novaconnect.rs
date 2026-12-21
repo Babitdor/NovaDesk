@@ -14,17 +14,31 @@ fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
         .map_err(|err| AppError::Io(err.to_string()))
 }
 
-/// A task needs you or is done: tells the paired phones (see relay::notify).
+/// A task needs you or is done: tells the paired phones (see relay::notify). A tool
+/// approval still pending carries its id, as `read_task` lists it, so the phone can
+/// answer it from the notification.
 #[tauri::command]
 pub fn novaconnect_notify(
     event: String,
     payload: Option<serde_json::Value>,
     body: String,
     item: String,
+    interrupt: Option<String>,
     app: AppHandle,
+    state: State<'_, AppState>,
 ) {
     let (title, kind) = crate::tools::relay::notice(&event, &payload.unwrap_or_default());
-    crate::tools::relay::notify(&app, &title, &body, "desk", &item, kind);
+    let approval = interrupt
+        .and_then(|wanted| {
+            state
+                .permissions
+                .pending_for(&item)
+                .into_iter()
+                .find(|(_, id, kind, _)| *id == wanted && kind == "tool")
+        })
+        .map(|(turn, id, _, _)| serde_json::json!([turn, id]).to_string())
+        .unwrap_or_default();
+    crate::tools::relay::notify(&app, &title, &body, ("desk", &item, kind, &approval));
 }
 
 #[tauri::command]

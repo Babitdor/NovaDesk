@@ -854,6 +854,22 @@ impl AgentBackend for CliAgent {
                     clip(&detail, 3000)
                 )));
             }
+            if frames.after_tool.get() {
+                // It exited cleanly but mid-work: say so, rather than a turn that quietly ends.
+                let ending = frames
+                    .ending
+                    .map(|end| format!(" ({end})"))
+                    .unwrap_or_default();
+                let tail = if diagnostics.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Its last output: {}", clip(&diagnostics, 1500))
+                };
+                return Err(AppError::Agent(format!(
+                    "{} stopped after a tool call without replying{ending}. Send Continue to pick up where it left off.{tail}",
+                    agent_name(self.0)
+                )));
+            }
             Ok(FinishReason::Completed)
         })
     }
@@ -1023,6 +1039,11 @@ fn clip(s: &str, limit: usize) -> String {
 #[derive(Default)]
 pub(super) struct Frames {
     sent: bool,
+    /// The last thing shown was a tool call or its result, not text: a harness that
+    /// exits here stopped mid-work, and the turn must not look finished.
+    after_tool: std::cell::Cell<bool>,
+    /// How the harness said its run ended (Claude's `result` subtype), for that message.
+    ending: Option<String>,
     cancelled: bool,
     pub(super) failure: Option<String>,
     session: Option<String>,
@@ -1150,15 +1171,21 @@ pub(super) fn handle_frame(id: &str, frame: &Value, sink: &EventSink, state: &mu
     let kind = frame["type"].as_str().unwrap_or_default();
     let sent = &mut state.sent;
     let failure = &mut state.failure;
+    let after_tool = &state.after_tool;
+    if kind == "result" {
+        state.ending = frame["subtype"].as_str().map(str::to_owned);
+    }
     let first = !*sent;
     let mut text = |value: &Value| {
         if let Some(value) = value.as_str().filter(|value| !value.is_empty()) {
             *sent = true;
+            after_tool.set(false);
             let _ = sink.send(AgentEvent::MessageDelta { text: value.into() });
         }
     };
     let call = |key: &Value, name: &Value, input: &Value| {
         if let Some(key) = key.as_str() {
+            after_tool.set(true);
             let _ = sink.send(AgentEvent::ToolCall {
                 call_id: key.into(),
                 name: name.as_str().unwrap_or("Tool").into(),
@@ -1168,6 +1195,7 @@ pub(super) fn handle_frame(id: &str, frame: &Value, sink: &EventSink, state: &mu
     };
     let result = |key: &Value, ok: bool, output: &Value| {
         if let Some(key) = key.as_str() {
+            after_tool.set(true);
             let output = output
                 .as_str()
                 .map(str::to_owned)
@@ -1707,6 +1735,29 @@ mod tests {
         assert!(matches!((&events[0], &events[2]),
             (AgentEvent::ToolCall { call_id: call, .. }, AgentEvent::ToolResult { call_id: result, ok: false, .. }) if call == result));
         assert_eq!(state.failure.as_deref(), Some("provider unavailable"));
+    }
+
+    #[test]
+    fn a_run_that_ends_on_a_tool_is_marked_unfinished() {
+        let (sink, _events) = collect_events();
+        let mut state = Frames::default();
+        let reply =
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"On it"}]}});
+        let call = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}});
+        let output = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}});
+        for frame in [&reply, &call, &output] {
+            handle_frame("claude", frame, &sink, &mut state);
+        }
+        assert!(state.after_tool.get());
+        handle_frame(
+            "claude",
+            &json!({"type":"result","subtype":"error_max_turns"}),
+            &sink,
+            &mut state,
+        );
+        assert_eq!(state.ending.as_deref(), Some("error_max_turns"));
+        handle_frame("claude", &reply, &sink, &mut state);
+        assert!(!state.after_tool.get());
     }
 
     #[test]

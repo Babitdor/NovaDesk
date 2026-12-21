@@ -8,7 +8,7 @@ import { ChatLog } from './components/ChatLog'
 import { Composer } from './components/Composer'
 import { Interrupt } from './components/Interrupt'
 import { AskUser } from './components/AskUser'
-import { parseQuestion, skipped, type Question, type QuestionAnswer } from './lib/questions'
+import { answerFor, parseQuestion, skipped, type Question, type QuestionAnswer } from './lib/questions'
 import { RightPanel } from './components/RightPanel'
 import { Settings, type Section } from './components/Settings'
 import { BotsView } from './components/BotsView'
@@ -146,7 +146,7 @@ export default function App() {
   const tellPhones = (chatId: string, event: AgentEvent, finishes = true) => {
     const chat = chatsRef.current.find((entry) => entry.id === chatId)
     const body = (chat?.title || 'NovaDesk') + (chat?.agent ? ' · ' + (AGENTS[chat.agent]?.name ?? chat.agent) : '')
-    const send = (kind: PhoneEvent, payload: unknown = {}) => void notifyPhones(kind, payload, body, chatId)
+    const send = (kind: PhoneEvent, payload: unknown = {}, interrupt?: string) => void notifyPhones(kind, payload, body, chatId, interrupt)
     if (event.type === 'approvalResolved') {
       clearTimeout(phoneWaits.current.get(event.interruptId))
       phoneWaits.current.delete(event.interruptId)
@@ -154,7 +154,7 @@ export default function App() {
       const kind: PhoneEvent = event.kind === 'question' || event.kind === 'plan' ? event.kind : 'tool'
       phoneWaits.current.set(event.interruptId, setTimeout(() => {
         phoneWaits.current.delete(event.interruptId)
-        send(kind, event.payload)
+        send(kind, event.payload, event.interruptId)
       }, 2000))
     } else if (event.type === 'turnFinished' && finishes && event.reason !== 'cancelled') {
       send(event.reason === 'completed' ? 'done' : 'failed')
@@ -1325,7 +1325,29 @@ export default function App() {
           const title = chats.find((chat) => chat.id === question.chatId)?.title ?? 'A task'
           setNotice(`“${title}” is asking you a question.`)
         }
+        void notifyPhones('question', { question: question.question }, chats.find((chat) => chat.id === question.chatId)?.title || 'NovaDesk', question.chatId)
         return new Promise<QuestionAnswer>((resolve) => questionReplies.current.set(question.id, resolve))
+      }
+      // A paired phone reads and answers the questions waiting in a task. Rust lets
+      // only a phone ask for these (and reads them itself for read_task), never an agent.
+      if (name === 'phone_questions') {
+        return questions.filter((question) => question.chatId === args.taskId).map((question) => ({
+          id: question.id, text: question.question, options: question.options,
+          multiple: question.multiple, freeText: question.allowFreeText,
+        }))
+      }
+      if (name === 'answer_question') {
+        const question = questions.find((entry) => entry.id === args.id && entry.chatId === args.taskId)
+        if (!question) throw new Error('That question was already answered.')
+        if (args.skip === true) {
+          settleQuestion(question.id, skipped('The user skipped the question.'))
+          return { ok: true }
+        }
+        const selected = Array.isArray(args.selected) ? args.selected.filter((index): index is number => Number.isInteger(index)) : []
+        const answer = answerFor(question, selected, typeof args.text === 'string' ? args.text : '')
+        if (!answer.answer) throw new Error('Choose an option or type an answer.')
+        settleQuestion(question.id, answer)
+        return { ok: true }
       }
       // NovaConnect's mode pill. Rust lets only a paired phone ask for these, never an agent.
       if (name === 'read_modes' || name === 'set_mode') {
