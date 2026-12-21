@@ -79,5 +79,9 @@ test('task tools read, search, update, open and start the named task', async () 
     { id:'thought', role:'thinking', text:'Harness summary', active:false },
     { id:'reply', role:'assistant', text:'Public reply', author:null },
   ])
+  // A personality's reply carries its name, so the phone does not call it Nova.
+  chat.items = [{ id:'bambi', kind:'assistant', text:'Hi', speaker:{ role:'bambi', stage:'one' } }]
+  const crew = await tool('read_task', { taskId:chat.id, detail:true }) as { messages:Array<{ author:string }> }
+  assert.equal(crew.messages[0].author, 'Bambi')
   assert.equal((await tool('search_tasks', { query:'Harness summary' }) as { hits:unknown[] }).hits.length, 0)
 })

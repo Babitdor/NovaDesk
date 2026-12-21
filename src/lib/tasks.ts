@@ -1,4 +1,5 @@
 import type { ChatItem } from './chat'
+import { speakerName } from './crew.ts'
 import { MAX_CHATS, boardColumn, type Chat, type Column } from './sessions.ts'
 import { AGENTS, type AgentId } from './settings.ts'
 
@@ -59,7 +60,8 @@ function find(chats: Chat[], id: string): Chat {
 function message(item: Exclude<ChatItem, { kind:'thinking' }>): Record<string, unknown> {
   switch (item.kind) {
     case 'user': return { role: 'user', text: item.text }
-    case 'assistant': return { role: 'assistant', text: item.text, author: item.author ?? null }
+    // A personality's reply names it by its speaker, as the transcript does.
+    case 'assistant': return { role: 'assistant', text: item.text, author: item.author ?? (item.speaker ? speakerName(item.speaker) : null) }
     case 'tool': return { role: 'tool', label: item.label, input: item.input, ok: item.ok ?? null, output: item.output ?? item.stream ?? '' }
     case 'notice': return { role: 'notice', level: item.level, text: item.text }
     case 'error': return { role: 'error', text: item.text, kind: item.errorKind ?? null }
