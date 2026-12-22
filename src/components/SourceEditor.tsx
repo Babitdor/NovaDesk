@@ -2,27 +2,16 @@ import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type
 import { basicSetup } from 'codemirror'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
+import { LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { openSearchPanel, gotoLine } from '@codemirror/search'
-import { tags } from '@lezer/highlight'
+import { colors } from '../lib/codeColors'
 import { errorText, saveFile } from '../lib/ipc'
 import { fileDraft, keepFileDraft } from '../lib/fileDrafts'
 
 export type SourceHandle = { dirty: () => boolean; save: () => Promise<boolean>; discard: () => void }
 type Props = { path:string; root:string; text:string; hidden:boolean; readOnly:boolean; ref:Ref<SourceHandle>; onDirty:(dirty:boolean) => void; onSaved:() => void; onText:(text:string) => void }
 
-const colors = HighlightStyle.define([
-  { tag:tags.keyword, color:'var(--code-keyword)' },
-  { tag:[tags.string, tags.special(tags.string)], color:'var(--code-string)' },
-  { tag:[tags.number, tags.bool, tags.null], color:'var(--code-number)' },
-  { tag:tags.comment, color:'var(--muted)', fontStyle:'italic' },
-  { tag:[tags.function(tags.variableName), tags.definition(tags.variableName)], color:'var(--code-function)' },
-  { tag:[tags.typeName, tags.className, tags.tagName], color:'var(--code-type)' },
-  { tag:[tags.propertyName, tags.attributeName], color:'var(--code-property)' },
-  { tag:tags.heading, color:'var(--accent)', fontWeight:'bold' },
-  { tag:tags.link, color:'var(--code-property)', textDecoration:'underline' },
-])
 
 /// A file a tool handed over opens locked: reading it is the point, and an editor
 /// that takes a keystroke on the way past is a way to lose a change. The toolbar's

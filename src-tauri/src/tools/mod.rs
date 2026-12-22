@@ -43,6 +43,7 @@ pub mod dispatch;
 pub mod frontend;
 pub mod mcp_servers;
 pub mod mobile;
+pub mod phone_image;
 pub mod moodboards;
 pub mod nova_entry;
 pub mod projects;

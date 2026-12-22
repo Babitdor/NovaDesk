@@ -272,6 +272,13 @@ async fn reply(call: &Value, app: &AppHandle, state: &AppState) -> Value {
                     tool_content(json!({ "commands": phone_commands() }), false),
                 );
             }
+            if name == "read_image" {
+                let body = match phone_image(app, state, &arguments).await {
+                    Ok(value) => tool_content(value, false),
+                    Err(err) => tool_content(json!(err.to_string()), true),
+                };
+                return result_body(id, body);
+            }
             if name == "respond_approval" {
                 let body = match respond_approval(state, &arguments).await {
                     Ok(value) => tool_content(value, false),
@@ -402,6 +409,42 @@ fn phone_commands() -> Vec<Value> {
 }
 
 /// Tool and plan decisions a task is waiting on. Questions come from the window.
+/// A preview of an image a task or bot read (see phone_image.rs for the rules).
+/// The window checks a task's transcript; a bot's rows are on disk here.
+async fn phone_image(app: &AppHandle, state: &AppState, arguments: &Value) -> Result<Value, AppError> {
+    use super::phone_image::{mentions, parse, piece, resolve, Owner};
+    let image = arguments["id"].as_str().unwrap_or_default();
+    let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
+    let refused = || AppError::Agent("That image is not one this chat read".into());
+    let (owner, path) = parse(image).ok_or_else(refused)?;
+    let full = match owner {
+        Owner::Task(task) => {
+            let answer = crate::tools::frontend::ask(
+                app,
+                &state.tools,
+                "phone_image_path",
+                json!({ "taskId": task, "path": path }),
+            )
+            .await?;
+            let workspace = answer["workspace"].as_str().map(Path::new);
+            resolve(path, workspace)
+        }
+        Owner::Bot(bot) => {
+            let bots = state.bots.clone();
+            if !bots.ready() {
+                return Err(AppError::Agent("Bots are still starting".into()));
+            }
+            let record = bots.store().bot(bot).ok_or_else(refused)?;
+            let rows = serde_json::to_string(&bots.store().rows(bot, record.generation)).unwrap_or_default();
+            if !mentions(&rows, path) {
+                return Err(refused());
+            }
+            resolve(path, Some(&bots.store().library(bot)))
+        }
+    };
+    piece(image, full, offset).await
+}
+
 fn approvals(state: &AppState, task: &str) -> Value {
     let list: Vec<Value> = state
         .permissions

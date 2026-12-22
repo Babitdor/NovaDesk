@@ -74,6 +74,24 @@ impl TurnRequest {
     }
 }
 
+/// The generative-UI protocol (src/lib/genui.ts reads it): fenced blocks the
+/// chat draws as components, and artifacts that open beside the chat.
+const GENUI: &str = "\n\nRich replies: this chat renders some fenced code blocks as interactive UI. Use one only when it shows something better than prose (data, comparisons, steps, choices, a page or app); answer ordinary questions in plain Markdown. Each block's body is strict JSON unless noted:
+- ```chart {\"type\":\"bar|line|area|pie|donut|scatter\",\"title\":\"\",\"labels\":[\"Q1\",\"Q2\"],\"series\":[{\"name\":\"Sales\",\"data\":[3,5]}],\"unit\":\"\",\"stacked\":false} (scatter data: [[x,y],...])
+- ```table {\"title\":\"\",\"columns\":[\"Name\",\"Score\"],\"rows\":[[\"a\",1]],\"editable\":false} or CSV with a header row
+- ```cards {\"items\":[{\"title\":\"\",\"subtitle\":\"\",\"badge\":\"\",\"body\":\"markdown\",\"bullets\":[],\"stats\":[{\"label\":\"\",\"value\":\"\"}],\"highlight\":false,\"send\":\"message sent when chosen\"}]}
+- ```timeline {\"items\":[{\"time\":\"\",\"title\":\"\",\"body\":\"\",\"status\":\"done|active|todo\"}]}
+- ```progress {\"items\":[{\"label\":\"\",\"value\":40,\"max\":100}]}
+- ```kanban {\"columns\":[{\"title\":\"To do\",\"cards\":[{\"title\":\"\",\"body\":\"\",\"tag\":\"\"}]}]}
+- ```mindmap {\"root\":{\"label\":\"\",\"children\":[{\"label\":\"\",\"children\":[]}]}}
+- ```form {\"title\":\"\",\"fields\":[{\"name\":\"\",\"label\":\"\",\"type\":\"text|number|textarea|select|radio|checkbox|slider|date\",\"options\":[],\"min\":0,\"max\":10,\"value\":\"\"}],\"submit\":\"Send\"} (the user's answers come back as their next message)
+- ```choices {\"prompt\":\"\",\"options\":[{\"label\":\"\",\"send\":\"message sent on click\"}]}
+- ```tabs / ```accordion {\"items\":[{\"label\":\"\",\"content\":\"markdown, or a component object such as {\\\"component\\\":\\\"chart\\\", ...}\"}]}
+- ```callout {\"tone\":\"info|success|warning|danger\",\"title\":\"\",\"body\":\"\"}
+- ```map {\"places\":[{\"name\":\"\",\"lat\":0,\"lon\":0}],\"zoom\":13}; ```media {\"kind\":\"image|video|audio\",\"src\":\"https://...\",\"caption\":\"\"}; ```file {\"path\":\"workspace path\"}
+- ```mermaid and ```math take plain Mermaid or LaTeX; inline math is \\( ... \\) and display math $$ ... $$. ```html and ```svg code blocks get a live preview, and ```js blocks a Run button that shows their console output.
+For a substantial standalone deliverable the user will view, use, or iterate on (a web page, app, game, calculator, dashboard, document, slide deck, diagram, or long code file), write an artifact instead: ```artifact id=short-id title=\"Readable title\" kind=html|react|markdown|slides|svg|mermaid|code language=python (language only for code). The body is the complete source. html is a full page; react is one TSX/JSX module whose default export is the root component (React 19, Tailwind classes work, other npm packages import from esm.sh). slides is Markdown with --- between slides. Artifacts run sandboxed with no network access: inline the data they need. An artifact can call window.nova.send(text) to offer a message to this chat; the user confirms before it is sent. To change an artifact, write it again in full under the same id; that becomes its next version. Keep explanation outside the block and short.";
+
 pub(super) fn desktop_instructions(
     profile: Option<&Personality>,
     tools: bool,
@@ -92,6 +110,7 @@ pub(super) fn desktop_instructions(
     } else {
         text.push_str(" No Desktop tool bridge is provided for this session. Do not claim access to the app's tasks, board, or browser. If asked to act on them, explain that Desktop tools are unavailable and point to Settings > Tools.");
     }
+    text.push_str(GENUI);
     if let Some(profile) = profile {
         text.push_str("\n\nRole instructions:\n");
         text.push_str(&profile.system_prompt);

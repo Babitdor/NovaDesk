@@ -4,7 +4,7 @@
 /// Chat is not one either: it is the transcript, which owns the whole column
 /// whenever no pane is open, so "the panel is closed" and "the view is Chat" are
 /// one state rather than two flags that can disagree.
-export const PANES = ['Files', 'GitHub', 'Board', 'Preview'] as const
+export const PANES = ['Files', 'GitHub', 'Board', 'Preview', 'Artifacts'] as const
 
 export type Pane = (typeof PANES)[number]
 

@@ -7,6 +7,7 @@ pub mod github;
 pub mod launcher;
 pub mod novaconnect;
 pub mod preview;
+pub mod sandbox;
 pub mod process;
 pub mod recovery;
 pub mod settings;

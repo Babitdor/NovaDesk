@@ -333,7 +333,7 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-async fn read_head(stream: &mut TcpStream) -> Result<String, String> {
+pub(super) async fn read_head(stream: &mut TcpStream) -> Result<String, String> {
     let mut buffer = Vec::with_capacity(1024);
     loop {
         if let Some(index) = find(&buffer, b"\r\n\r\n") {
@@ -391,7 +391,7 @@ fn requested_range(head: &str, len: usize) -> Option<(usize, usize)> {
 
 /// The header block every response shares. `extra` carries `Content-Range` for a
 /// 206 and nothing at all otherwise.
-fn headers(status: u16, mime: &str, len: usize, extra: &str) -> String {
+pub(super) fn headers(status: u16, mime: &str, len: usize, extra: &str) -> String {
     let reason = match status {
         200 => "OK",
         206 => "Partial Content",
@@ -441,7 +441,7 @@ async fn respond_range(
     .await
 }
 
-async fn send(
+pub(super) async fn send(
     stream: &mut TcpStream,
     head: &str,
     body: &[u8],

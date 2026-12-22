@@ -3,6 +3,7 @@ import { panelClearance, panelLimit, panelMax, panelMin } from '../lib/layout'
 import type { Pane } from '../lib/panes'
 import type { Chat, Column } from '../lib/sessions'
 import type { Preferences } from '../lib/settings'
+import { ArtifactsPane } from './ArtifactsPane'
 import { BoardPane } from './BoardPane'
 import { BrowserPane, type BrowserTarget } from './BrowserPane'
 import { FilesPane } from './FilesPane'
@@ -30,6 +31,9 @@ type Props = {
   onAttach: (paths: string[]) => void
   fileToOpen: { path: string; nonce: number } | null
   browserTarget: BrowserTarget | null
+  artifactToOpen: { id: string; nonce: number } | null
+  /// Sends a message in the active task: how an artifact asks for changes.
+  onSend: (text: string) => void
 }
 
 /// Every pane stays mounted and is hidden with CSS: the browser keeps its page
@@ -41,7 +45,7 @@ type Props = {
 /// pane reopen it.
 export function RightPanel({
   workspace, tab, open, obscured, width, sidebarWidth, chats, activeId, preferences,
-  onAttach, onOpenChat, onMove, onWidth, onUpdatePreferences, onOpenFolder, fileToOpen, browserTarget,
+  onAttach, onOpenChat, onMove, onWidth, onUpdatePreferences, onOpenFolder, fileToOpen, browserTarget, artifactToOpen, onSend,
 }: Props) {
   const pane = (name: Pane) => (name === tab ? 'pane' : 'pane is-hidden')
 
@@ -72,6 +76,10 @@ export function RightPanel({
       </div>
       <div className={pane('Preview')} role="tabpanel" aria-label="Preview">
         <BrowserPane active={open && !obscured && tab === 'Preview'} target={browserTarget} />
+      </div>
+      <div className={pane('Artifacts')} role="tabpanel" aria-label="Artifacts">
+        <ArtifactsPane key={activeId} items={chats.find((chat) => chat.id === activeId)?.items ?? []} chatId={activeId}
+          open={artifactToOpen} onSend={onSend} />
       </div>
     </section>
   )

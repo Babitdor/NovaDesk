@@ -84,6 +84,8 @@ pub struct AppState {
     /// Empty until the first preview asks for it, because most sessions never
     /// open one.
     pub preview: commands::preview::PreviewSlot,
+    /// Where generated pages (chat previews, artifacts) run, isolated from the app.
+    pub sandbox: commands::sandbox::SandboxSlot,
     /// Paired devices and the opt-in LAN listener; see novaconnect.rs.
     pub novaconnect: novaconnect::NovaConnect,
     /// The Bots view: persistent agents with their own queues and processes.
@@ -119,6 +121,7 @@ impl AppState {
             speak_downloads: Arc::new(Mutex::new(HashMap::new())),
             tools: tools::ToolsState::default(),
             preview: Arc::new(Mutex::new(None)),
+            sandbox: Default::default(),
             novaconnect: novaconnect::NovaConnect::default(),
             bots: bots::BotsState::default(),
         }
@@ -271,6 +274,7 @@ pub fn run() {
         commands::workspace::reveal_path,
         commands::workspace::open_path,
         commands::preview::preview_open,
+        commands::sandbox::sandbox_page,
         commands::agent::start_turn,
         commands::agent::cancel_turn,
         commands::agent::steer_turn,

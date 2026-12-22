@@ -6,7 +6,7 @@ import { activityEntries } from '../lib/activity'
 import type { ChatItem } from '../lib/chat'
 import { CREW, crewRoles, ralphRetry, speakerName } from '../lib/crew'
 import { CrewPortrait } from './CrewPortrait'
-import { Markdown } from './Markdown'
+import { RichReply } from './genui/RichReply'
 import { Playback } from './Playback'
 import { NovaCoin } from './NovaCoin'
 
@@ -88,7 +88,7 @@ const ConversationItem = memo(function ConversationItem({ item, markdown, backen
               </div>
             )}
           </header>
-          {markdown && !item.plain ? <Markdown text={text} /> : <div className="reply-plain">{text}</div>}
+          {markdown && !item.plain ? <RichReply id={item.id} text={text} streaming={!!item.provisional} /> : <div className="reply-plain">{text}</div>}
         </article>
       )
     }

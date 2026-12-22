@@ -5,6 +5,7 @@ import { emitTo, listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import { ChatLog } from './components/ChatLog'
+import { GenUIContext, type GenUIActions } from './components/genui/context'
 import { Composer } from './components/Composer'
 import { Interrupt } from './components/Interrupt'
 import { AskUser } from './components/AskUser'
@@ -172,6 +173,7 @@ export default function App() {
   /// to open, the shell to start. Each carries a nonce so asking for the same
   /// file twice still counts as a new request.
   const [fileToOpen, setFileToOpen] = useState<{ path: string; nonce: number } | null>(null)
+  const [artifactToOpen, setArtifactToOpen] = useState<{ id: string; nonce: number } | null>(null)
   const [browserTarget, setBrowserTarget] = useState<BrowserTarget | null>(null)
   const browserOpening = useRef(false)
   const [shellToSpawn, setShellToSpawn] = useState<{ shell: TerminalShell; nonce: number } | null>(null)
@@ -1161,6 +1163,13 @@ export default function App() {
     }).catch((error) => setNotice(errorText(error)))
   }
   const launchTerminal = () => void openNovaTerminal().catch((error) => setNotice(errorText(error)))
+  /// What a generated component may do, always on the user's click. Its
+  /// messages skip slash commands: a button must not be able to run one.
+  const genUI: GenUIActions = {
+    send: (text) => { if (active.crew) sendCrew(text, active.crew); else send(text, active) },
+    openArtifact: (id) => { setArtifactToOpen({ id, nonce: Date.now() }); setView('Artifacts') },
+    openFile: (path) => { setFileToOpen({ path, nonce: Date.now() }); setView('Files') },
+  }
   const submit = (text: string) => {
     const address = addressedCrew(text)
     if (address) return Boolean(address.task) && sendCrew(address.task, address.mode)
@@ -1335,6 +1344,16 @@ export default function App() {
           id: question.id, text: question.question, options: question.options,
           multiple: question.multiple, freeText: question.allowFreeText,
         }))
+      }
+      // A paired phone previews an image a task read: only a path one of the
+      // task's tool calls named, and Rust reads and shrinks the file itself.
+      if (name === 'phone_image_path') {
+        const chat = chats.find((entry) => entry.id === args.taskId)
+        const path = typeof args.path === 'string' ? args.path : ''
+        const escaped = JSON.stringify(path).slice(1, -1)
+        const read = chat?.items.some((item) => item.kind === 'tool' && (item.input.includes(path) || item.input.includes(escaped)))
+        if (!path || !read) throw new Error('That image is not one this task read.')
+        return { workspace: chat?.workspace ?? null }
       }
       if (name === 'answer_question') {
         const question = questions.find((entry) => entry.id === args.id && entry.chatId === args.taskId)
@@ -1631,10 +1650,12 @@ export default function App() {
             <header><h1>Teams</h1><span>Nova coordinates · one editor at a time</span></header>
             <details><summary>Members and run settings</summary><TeamMembers preferences={preferences} update={update} /></details>
           </section>}
-          <ChatLog key={active.id} items={active.items} busy={busy}
-            markdown={preferences.markdown} backend={backendName} workspaceReady={!!workspace}
-            compact={preferences.compactConversation} expandTools={preferences.expandToolActivity}
-            onFork={forkFrom} />
+          <GenUIContext value={genUI}>
+            <ChatLog key={active.id} items={active.items} busy={busy}
+              markdown={preferences.markdown} backend={backendName} workspaceReady={!!workspace}
+              compact={preferences.compactConversation} expandTools={preferences.expandToolActivity}
+              onFork={forkFrom} />
+          </GenUIContext>
           {interrupt?.speaker && <small className="approval-owner">{CREW[interrupt.speaker.role].name} · {interrupt.speaker.harness ?? preferences.crew[interrupt.speaker.role]?.agent ?? 'nova'} · {interrupt.turnId.slice(0,8)}</small>}
           {activeQuestion && !interrupt && <AskUser key={activeQuestion.id} question={activeQuestion}
             agent={AGENTS[agent]?.name ?? 'The agent'}
@@ -1753,6 +1774,7 @@ export default function App() {
           chats={chats} activeId={active.id} preferences={preferences} onOpenChat={openChat}
           onMove={moveChat} onUpdatePreferences={update} onOpenFolder={(path) => void openFolder(path)}
           fileToOpen={fileToOpen} browserTarget={browserTarget}
+          artifactToOpen={artifactToOpen} onSend={genUI.send}
           onAttach={paths => {
             if (wrongFolder) { setNotice('Open this task’s folder before attaching project files.'); return }
             setAttachmentRequest({chatId:active.id, paths, nonce:crypto.randomUUID()})
