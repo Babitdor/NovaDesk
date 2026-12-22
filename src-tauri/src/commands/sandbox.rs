@@ -82,7 +82,9 @@ pub async fn sandbox_page(
     state: tauri::State<'_, AppState>,
 ) -> Result<String, AppError> {
     if html.len() > MAX_PAGE {
-        return Err(AppError::Io("the generated page is too large to preview".into()));
+        return Err(AppError::Io(
+            "the generated page is too large to preview".into(),
+        ));
     }
     let mut slot = state.sandbox.lock().await;
     if slot.is_none() {
@@ -98,11 +100,19 @@ pub async fn sandbox_page(
             secret: uuid::Uuid::new_v4().simple().to_string(),
             pages: Arc::default(),
         };
-        tokio::spawn(serve(listener, sandbox.secret.clone(), sandbox.pages.clone()));
+        tokio::spawn(serve(
+            listener,
+            sandbox.secret.clone(),
+            sandbox.pages.clone(),
+        ));
         *slot = Some(sandbox);
     }
     let sandbox = slot.as_ref().expect("sandbox started above");
-    let id = sandbox.pages.lock().expect("sandbox pages poisoned").put(html.into_bytes());
+    let id = sandbox
+        .pages
+        .lock()
+        .expect("sandbox pages poisoned")
+        .put(html.into_bytes());
     Ok(format!("{}/{}/{id}", sandbox.base, sandbox.secret))
 }
 
@@ -119,7 +129,10 @@ async fn serve(listener: TcpListener, secret: String, pages: Arc<Mutex<Pages>>) 
 /// The page id a request names, or `None`.
 fn page_id<'a>(target: &'a str, secret: &str) -> Option<&'a str> {
     let path = target.split(['?', '#']).next()?;
-    let id = path.strip_prefix('/')?.strip_prefix(secret)?.strip_prefix('/')?;
+    let id = path
+        .strip_prefix('/')?
+        .strip_prefix(secret)?
+        .strip_prefix('/')?;
     (id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
@@ -134,12 +147,20 @@ async fn handle(mut stream: TcpStream, secret: &str, pages: &Mutex<Pages>) -> st
     if method != "GET" && method != "HEAD" {
         return send(&mut stream, &headers(405, text, 0, ""), b"", false).await;
     }
-    let page = page_id(target, secret)
-        .and_then(|id| pages.lock().ok()?.by_id.get(id).cloned());
+    let page = page_id(target, secret).and_then(|id| pages.lock().ok()?.by_id.get(id).cloned());
     let Some(page) = page else {
-        return send(&mut stream, &headers(404, text, 0, ""), b"", method == "HEAD").await;
+        return send(
+            &mut stream,
+            &headers(404, text, 0, ""),
+            b"",
+            method == "HEAD",
+        )
+        .await;
     };
-    let extra = format!("Content-Security-Policy: {}\r\nReferrer-Policy: no-referrer\r\n", policy());
+    let extra = format!(
+        "Content-Security-Policy: {}\r\nReferrer-Policy: no-referrer\r\n",
+        policy()
+    );
     send(
         &mut stream,
         &headers(200, "text/html; charset=utf-8", page.len(), &extra),

@@ -25,7 +25,9 @@ static CACHE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 pub fn is_image(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg"].iter().any(|ext| lower.ends_with(ext))
+    [".png", ".jpg", ".jpeg"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }
 
 pub enum Owner<'a> {
@@ -64,11 +66,14 @@ pub fn resolve(path: &str, base: Option<&Path>) -> PathBuf {
 }
 
 fn thumbnail(path: &Path) -> Result<String, AppError> {
-    let size = std::fs::metadata(path).map_err(|_| AppError::Agent("That image is gone".into()))?.len();
+    let size = std::fs::metadata(path)
+        .map_err(|_| AppError::Agent("That image is gone".into()))?
+        .len();
     if size > MAX_FILE {
         return Err(AppError::Agent("That image is too large to preview".into()));
     }
-    let mut image = image::open(path).map_err(|_| AppError::Agent("That file is not an image NovaDesk can show".into()))?;
+    let mut image = image::open(path)
+        .map_err(|_| AppError::Agent("That file is not an image NovaDesk can show".into()))?;
     if image.width() > WIDTH {
         image = image.resize(WIDTH, u32::MAX, image::imageops::FilterType::Triangle);
     }
@@ -82,7 +87,12 @@ fn thumbnail(path: &Path) -> Result<String, AppError> {
 /// One piece of the thumbnail, the way NovaCode's `read_image` answers:
 /// `{ data, next, mime }`, `next` being the offset to ask for or null.
 pub async fn piece(id: &str, path: PathBuf, offset: usize) -> Result<Value, AppError> {
-    let known = CACHE.lock().expect("phone images").iter().find(|(key, _)| key == id).map(|(_, data)| data.clone());
+    let known = CACHE
+        .lock()
+        .expect("phone images")
+        .iter()
+        .find(|(key, _)| key == id)
+        .map(|(_, data)| data.clone());
     let data = match known {
         Some(data) => data,
         None => {
@@ -98,7 +108,9 @@ pub async fn piece(id: &str, path: PathBuf, offset: usize) -> Result<Value, AppE
     };
     let start = offset.min(data.len());
     let end = (start + CHUNK).min(data.len());
-    Ok(json!({ "data": &data[start..end], "next": (end < data.len()).then_some(end), "mime": "image/jpeg" }))
+    Ok(
+        json!({ "data": &data[start..end], "next": (end < data.len()).then_some(end), "mime": "image/jpeg" }),
+    )
 }
 
 #[cfg(test)]
@@ -107,8 +119,14 @@ mod tests {
 
     #[test]
     fn ids_name_an_owner_and_an_image_path() {
-        assert!(matches!(parse("desk:t1:C:\\pics\\a.PNG"), Some((Owner::Task("t1"), "C:\\pics\\a.PNG"))));
-        assert!(matches!(parse("bot:b2:shots/x.jpeg"), Some((Owner::Bot("b2"), "shots/x.jpeg"))));
+        assert!(matches!(
+            parse("desk:t1:C:\\pics\\a.PNG"),
+            Some((Owner::Task("t1"), "C:\\pics\\a.PNG"))
+        ));
+        assert!(matches!(
+            parse("bot:b2:shots/x.jpeg"),
+            Some((Owner::Bot("b2"), "shots/x.jpeg"))
+        ));
         assert!(parse("desk:t1:C:\\secrets\\.env").is_none());
         assert!(parse("other:t1:a.png").is_none());
         assert!(parse("desk::a.png").is_none());
@@ -119,7 +137,10 @@ mod tests {
         let input = r#"{"file_path":"C:\\pics\\a.png"}"#;
         assert!(mentions(input, "C:\\pics\\a.png"));
         assert!(!mentions(input, "C:\\pics\\b.png"));
-        assert_eq!(resolve("x.png", Some(Path::new("/w"))), Path::new("/w").join("x.png"));
+        assert_eq!(
+            resolve("x.png", Some(Path::new("/w"))),
+            Path::new("/w").join("x.png")
+        );
     }
 
     #[tokio::test]
@@ -127,9 +148,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("phone-image-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("big.png");
-        image::RgbImage::from_fn(2400, 1600, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8]))
-            .save(&png)
-            .unwrap();
+        image::RgbImage::from_fn(2400, 1600, |x, y| {
+            image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8])
+        })
+        .save(&png)
+        .unwrap();
         let first = piece("t:big", png.clone(), 0).await.unwrap();
         let mut data = first["data"].as_str().unwrap().to_owned();
         let mut next = first["next"].as_u64();

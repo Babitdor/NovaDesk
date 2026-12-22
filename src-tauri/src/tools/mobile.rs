@@ -411,7 +411,11 @@ fn phone_commands() -> Vec<Value> {
 /// Tool and plan decisions a task is waiting on. Questions come from the window.
 /// A preview of an image a task or bot read (see phone_image.rs for the rules).
 /// The window checks a task's transcript; a bot's rows are on disk here.
-async fn phone_image(app: &AppHandle, state: &AppState, arguments: &Value) -> Result<Value, AppError> {
+async fn phone_image(
+    app: &AppHandle,
+    state: &AppState,
+    arguments: &Value,
+) -> Result<Value, AppError> {
     use super::phone_image::{mentions, parse, piece, resolve, Owner};
     let image = arguments["id"].as_str().unwrap_or_default();
     let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
@@ -435,7 +439,8 @@ async fn phone_image(app: &AppHandle, state: &AppState, arguments: &Value) -> Re
                 return Err(AppError::Agent("Bots are still starting".into()));
             }
             let record = bots.store().bot(bot).ok_or_else(refused)?;
-            let rows = serde_json::to_string(&bots.store().rows(bot, record.generation)).unwrap_or_default();
+            let rows = serde_json::to_string(&bots.store().rows(bot, record.generation))
+                .unwrap_or_default();
             if !mentions(&rows, path) {
                 return Err(refused());
             }
