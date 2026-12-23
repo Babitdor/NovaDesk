@@ -378,8 +378,12 @@ fn decode_audio(bytes: Vec<u8>) -> Result<(Vec<f32>, u32, u16), AppError> {
     Ok((samples, rate, channels))
 }
 
-/// Each bot's last frame sent to a phone: its size there and on the computer.
-static FRAMES: Mutex<Vec<(String, (u32, u32), (u32, u32))>> = Mutex::new(Vec::new());
+/// A width and a height in pixels.
+type Size = (u32, u32);
+/// A bot, the size of its last frame on a phone, and its screen's own size.
+type Shown = (String, Size, Size);
+/// Each bot's last frame sent to a phone.
+static FRAMES: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
 
 /// The phone taps and reports the size of the shrunk frame; the computer wants
 /// its own pixels, and refuses input whose frame size is not its screen's.
@@ -430,7 +434,9 @@ async fn frame(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
 }
 
 /// The frame as a JPEG, its size, and the computer's own size.
-fn shrink(png: &[u8]) -> Result<(Vec<u8>, u32, u32, (u32, u32)), AppError> {
+type Shrunk = (Vec<u8>, u32, u32, Size);
+
+fn shrink(png: &[u8]) -> Result<Shrunk, AppError> {
     let broken = |_| AppError::Agent("The bot's screen sent a broken frame".into());
     let mut image = image::load_from_memory(png).map_err(broken)?;
     let real = (image.width(), image.height());
