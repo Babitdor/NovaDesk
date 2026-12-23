@@ -5028,3 +5028,16 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .artifact-offer blockquote { flex: 1 1 100%; order: 2; margin: 0; padding: 6px 10px; border-left: 2px solid var(--accent); background: var(--wash); white-space: pre-wrap; max-height: 120px; overflow: auto; }
 .artifact-offer .genui-tools { order: 1; }
 @media (prefers-reduced-motion: reduce) { .artifact-offer { animation: none; } }
+
+/* A loaded skill: one row in the transcript that opens the skill's text. */
+.skill-load { text-transform:none; letter-spacing:normal; align-self:flex-start; display:flex; align-items:center; gap:8px; min-height:34px; max-width:100%; padding:7px 12px; border:1px solid var(--line); background:color-mix(in srgb, var(--panel) 45%, transparent); color:var(--muted); font:11px/1.5 var(--f-mono); cursor:pointer; text-align:left; }
+.skill-load strong { color:var(--ink); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.skill-load:hover, .skill-load:focus-visible { border-color:var(--accent); color:var(--ink); }
+.skill-load-glyph { color:var(--accent); }
+.skill-dialog { width:min(720px, 92vw); max-height:min(80vh, 760px); padding:0; display:flex; flex-direction:column; border:1px solid var(--line); border-radius:var(--radius-card); color:var(--ink); background:var(--panel); box-shadow:0 16px 48px rgb(0 0 0 / 32%); }
+.skill-dialog:not([open]) { display:none; }
+.skill-dialog::backdrop { background:color-mix(in srgb, #000 62%, transparent); }
+.skill-dialog header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); font-family:var(--f-mono); }
+.skill-dialog header strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.skill-dialog-body { overflow:auto; padding:14px 18px 18px; }
+.skill-dialog-empty { color:var(--muted); }

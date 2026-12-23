@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { activityEntries, activityCounts, formatToolDetail, toolLabel, type ActivityItem } from './activity.ts'
+import { activityEntries, activityCounts, formatToolDetail, skillLoad, skillText, toolLabel, type ActivityItem } from './activity.ts'
 
 test('activity compacts a tool burst, preserves order, and never crosses a reply or user message', () => {
   const tools:ActivityItem[] = [
@@ -33,4 +33,19 @@ test('tool labels read as words and tool payloads arrive decoded and indented', 
   assert.equal(formatToolDetail('{"command":"npm run lint"}'), '{\n  "command": "npm run lint"\n}')
   assert.equal(formatToolDetail('compile output 3 warnings'), 'compile output 3 warnings')
   assert.equal(formatToolDetail('{not json'), '{not json')
+})
+
+test('a skill load leaves the activity group as its own entry, named, with Nova\'s header dropped', () => {
+  const entries = activityEntries([
+    { id:'a', kind:'tool', callId:'a', label:'read_file', input:'{}', ok:true },
+    { id:'s', kind:'tool', callId:'s', label:'skills_load', input:'{"name":"ponytail"}', ok:true, output:'Skill: ponytail\nPath: /s/SKILL.md\n\n# Ponytail\nBe lazy.' },
+    { id:'b', kind:'tool', callId:'b', label:'eval', input:'', ok:true },
+  ])
+  assert.deepEqual(entries.map((item) => item.kind), ['activity', 'skill', 'activity'])
+  assert.equal(entries[1].kind === 'skill' && entries[1].name, 'ponytail')
+  assert.equal(skillLoad('Builder · Skill', '{"skill":"pdf"}'), 'pdf')
+  assert.equal(skillLoad('skills_load', 'not json'), 'skill')
+  assert.equal(skillLoad('read_file', '{"name":"x"}'), null)
+  assert.equal(skillText('Skill: ponytail\nPath: /s/SKILL.md\n\n# Ponytail\nBe lazy.'), '# Ponytail\nBe lazy.')
+  assert.equal(skillText('Skill: r\n\nBody'), 'Body')
 })

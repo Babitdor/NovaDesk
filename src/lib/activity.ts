@@ -1,13 +1,34 @@
 import type { ChatItem } from './chat'
 
 export type ActivityItem = Extract<ChatItem, { kind:'tool' | 'thinking' }>
-export type TranscriptEntry = Exclude<ChatItem, ActivityItem> | { id:string; kind:'activity'; items:ActivityItem[] }
+type ToolItem = Extract<ChatItem, { kind:'tool' }>
+export type TranscriptEntry = Exclude<ChatItem, ActivityItem>
+  | { id:string; kind:'activity'; items:ActivityItem[] }
+  | { id:string; kind:'skill'; name:string; item:ToolItem }
+
+/// The skill a tool call loaded (Nova's skills_load, Claude Code's Skill), else
+/// null. A crew prefixes the speaker ("Builder · skills_load").
+export function skillLoad(label:string, input:string):string | null {
+  const tool = label.split(' · ').pop()
+  if (tool !== 'skills_load' && tool !== 'Skill') return null
+  try {
+    const args = JSON.parse(input) as { name?:unknown; skill?:unknown }
+    const name = args.name ?? args.skill
+    if (typeof name === 'string' && name) return name
+  } catch { /* not JSON: still a skill, just unnamed */ }
+  return 'skill'
+}
+
+/// A skill load's output without Nova's "Skill:" and "Path:" header lines.
+export const skillText = (output:string) => output.replace(/^Skill: [^\n]*\n(?:Path: [^\n]*\n)?\n?/, '')
 
 export function activityEntries(items:ChatItem[]):TranscriptEntry[] {
   const entries:TranscriptEntry[] = []
   for (const item of items) {
     const last = entries.at(-1)
-    if (item.kind === 'tool' || item.kind === 'thinking') {
+    const skill = item.kind === 'tool' ? skillLoad(item.label, item.input) : null
+    if (item.kind === 'tool' && skill) entries.push({ id:item.id, kind:'skill', name:skill, item })
+    else if (item.kind === 'tool' || item.kind === 'thinking') {
       if (last?.kind === 'activity') last.items.push(item)
       else entries.push({ id:item.id, kind:'activity', items:[item] })
     } else entries.push(item)

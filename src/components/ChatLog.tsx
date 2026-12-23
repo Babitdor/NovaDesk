@@ -7,6 +7,7 @@ import type { ChatItem } from '../lib/chat'
 import { CREW, crewRoles, ralphRetry, speakerName } from '../lib/crew'
 import { CrewPortrait } from './CrewPortrait'
 import { RichReply } from './genui/RichReply'
+import { SkillLoad } from './SkillLoad'
 import { Playback } from './Playback'
 import { NovaCoin } from './NovaCoin'
 
@@ -165,6 +166,7 @@ export function ChatLog({ items, busy, markdown, backend, workspaceReady, compac
           )}
           {activityEntries(items).map((item) => item.kind === 'activity'
             ? <ActivityGroup key={item.id} items={item.items} expand={expandTools} />
+            : item.kind === 'skill' ? <SkillLoad key={item.id} name={item.name} item={item.item} />
             : <ConversationItem key={item.id} item={item} markdown={markdown} backend={backend} onFork={onFork} voiceFor={voiceFor} />)}
           {waitingForProgress && <Thinking text="" active /> }
         </div>
