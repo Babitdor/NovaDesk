@@ -1200,6 +1200,7 @@ pub(super) fn handle_frame(id: &str, frame: &Value, sink: &EventSink, state: &mu
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| output.to_string());
+            let output = crate::tools::phone_image::stash_inline(output);
             let _ = sink.send(AgentEvent::ToolResult {
                 call_id: key.into(),
                 ok,

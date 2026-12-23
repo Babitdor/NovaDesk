@@ -665,7 +665,12 @@ fn handle_frame(line: &str, pid: &str, sink: &EventSink, state: &mut TurnFrames)
             let _ = sink.send(AgentEvent::ToolResult {
                 call_id: frame["tool_call_id"].as_str().unwrap_or("").to_string(),
                 ok: !frame["is_error"].as_bool().unwrap_or(false),
-                output: clip(frame["output"].as_str().unwrap_or(""), 32_000),
+                output: clip(
+                    &crate::tools::phone_image::stash_inline(
+                        frame["output"].as_str().unwrap_or("").to_owned(),
+                    ),
+                    32_000,
+                ),
             });
         }
         "approval_required" | "input_required" => {

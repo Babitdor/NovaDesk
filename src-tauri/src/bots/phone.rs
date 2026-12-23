@@ -143,7 +143,14 @@ async fn run(name: &str, a: &Value, app: &AppHandle) -> Result<Value, AppError> 
         "composio_connect" => to(cmd::composio_connect(get(a, "toolkit")?, s()).await?),
         "composio_disconnect" => to(cmd::composio_disconnect(get(a, "toolkit")?, s()).await?),
         "bot_computer" => cmd::bot_computer(id()?, get(a, "action")?, s()).await,
-        "bot_screen" => cmd::bot_screen(id()?, get(a, "action")?, get(a, "input")?, s()).await,
+        "bot_screen" => {
+            let action: String = get(a, "action")?;
+            let mut input: Option<Value> = get(a, "input")?;
+            if let (Some(input), "manual_action") = (input.as_mut(), action.as_str()) {
+                unshrink(&id()?, input);
+            }
+            cmd::bot_screen(id()?, action, input, s()).await
+        }
         "bot_frame" => frame(app, a).await,
         "bot_library" => to(cmd::bot_library(id()?, a["tree"].as_bool(), s())?),
         "bot_library_read" => library_read(app, a),
@@ -371,6 +378,36 @@ fn decode_audio(bytes: Vec<u8>) -> Result<(Vec<f32>, u32, u16), AppError> {
     Ok((samples, rate, channels))
 }
 
+/// Each bot's last frame sent to a phone: its size there and on the computer.
+static FRAMES: Mutex<Vec<(String, (u32, u32), (u32, u32))>> = Mutex::new(Vec::new());
+
+/// The phone taps and reports the size of the shrunk frame; the computer wants
+/// its own pixels, and refuses input whose frame size is not its screen's.
+fn unshrink(id: &str, input: &mut Value) {
+    let Some((_, shown, real)) = FRAMES
+        .lock()
+        .expect("phone frames")
+        .iter()
+        .find(|(bot, ..)| bot == id)
+        .cloned()
+    else {
+        return;
+    };
+    if input["frame_width"].as_u64() != Some(shown.0 as u64) || shown == real {
+        return;
+    }
+    let mut scale = |key: &str, from: u32, to: u32| {
+        if let Some(at) = input[key].as_u64() {
+            input[key] =
+                json!((at * to as u64 / from.max(1) as u64).min(to.saturating_sub(1) as u64));
+        }
+    };
+    scale("x", shown.0, real.0);
+    scale("y", shown.1, real.1);
+    input["frame_width"] = json!(real.0);
+    input["frame_height"] = json!(real.1);
+}
+
 /// The live screen as a JPEG no wider than `FRAME_WIDTH`, with its size so the
 /// phone can send taps in the same pixels.
 async fn frame(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
@@ -379,18 +416,24 @@ async fn frame(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
     if status != 200 {
         return Err(AppError::Agent("The bot's screen is unavailable".into()));
     }
-    let (jpeg, width, height) = tauri::async_runtime::spawn_blocking(move || shrink(&body))
+    let (jpeg, width, height, real) = tauri::async_runtime::spawn_blocking(move || shrink(&body))
         .await
         .map_err(|error| AppError::Agent(error.to_string()))??;
+    let mut frames = FRAMES.lock().expect("phone frames");
+    frames.retain(|(bot, ..)| bot != &id);
+    frames.push((id, (width, height), real));
+    drop(frames);
     Ok(stash(
         STANDARD.encode(jpeg),
         json!({ "mime": "image/jpeg", "width": width, "height": height }),
     ))
 }
 
-fn shrink(png: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
+/// The frame as a JPEG, its size, and the computer's own size.
+fn shrink(png: &[u8]) -> Result<(Vec<u8>, u32, u32, (u32, u32)), AppError> {
     let broken = |_| AppError::Agent("The bot's screen sent a broken frame".into());
     let mut image = image::load_from_memory(png).map_err(broken)?;
+    let real = (image.width(), image.height());
     if image.width() > FRAME_WIDTH {
         let height = image.height() * FRAME_WIDTH / image.width();
         image = image.resize_exact(FRAME_WIDTH, height, image::imageops::FilterType::Triangle);
@@ -399,7 +442,7 @@ fn shrink(png: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70)
         .encode_image(&image.to_rgb8())
         .map_err(broken)?;
-    Ok((out, image.width(), image.height()))
+    Ok((out, image.width(), image.height(), real))
 }
 
 fn library_read(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
@@ -638,9 +681,30 @@ mod tests {
         image::RgbImage::new(2048, 1024)
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let (jpeg, width, height) = shrink(&png).unwrap();
-        assert_eq!((width, height), (FRAME_WIDTH, 512));
+        let (jpeg, width, height, real) = shrink(&png).unwrap();
+        assert_eq!((width, height, real), (FRAME_WIDTH, 512, (2048, 1024)));
         assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn a_phone_tap_on_the_shrunk_frame_lands_in_the_computers_pixels() {
+        FRAMES
+            .lock()
+            .unwrap()
+            .push(("b9".into(), (1024, 640), (1280, 800)));
+        let mut tap = json!({ "action": "click", "x": 512, "y": 639, "frame_width": 1024, "frame_height": 640 });
+        unshrink("b9", &mut tap);
+        assert_eq!(
+            tap,
+            json!({ "action": "click", "x": 640, "y": 798, "frame_width": 1280, "frame_height": 800 })
+        );
+        let mut typed =
+            json!({ "action": "type", "text": "hi", "frame_width": 1024, "frame_height": 640 });
+        unshrink("b9", &mut typed);
+        assert_eq!(typed["frame_width"], json!(1280));
+        let mut other = json!({ "action": "click", "x": 5, "frame_width": 1280 });
+        unshrink("b0", &mut other);
+        assert_eq!(other["x"], json!(5));
     }
 
     #[test]

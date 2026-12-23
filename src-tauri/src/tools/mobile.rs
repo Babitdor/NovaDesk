@@ -416,7 +416,7 @@ async fn phone_image(
     state: &AppState,
     arguments: &Value,
 ) -> Result<Value, AppError> {
-    use super::phone_image::{mentions, parse, piece, resolve, Owner};
+    use super::phone_image::{inline_image, mentions, parse, piece, resolve, Owner, Source};
     let image = arguments["id"].as_str().unwrap_or_default();
     let offset = arguments["offset"].as_u64().unwrap_or(0) as usize;
     let refused = || AppError::Agent("That image is not one this chat read".into());
@@ -431,7 +431,7 @@ async fn phone_image(
             )
             .await?;
             let workspace = answer["workspace"].as_str().map(Path::new);
-            resolve(path, workspace)
+            Source::File(resolve(path, workspace))
         }
         Owner::Bot(bot) => {
             let bots = state.bots.clone();
@@ -439,12 +439,26 @@ async fn phone_image(
                 return Err(AppError::Agent("Bots are still starting".into()));
             }
             let record = bots.store().bot(bot).ok_or_else(refused)?;
-            let rows = serde_json::to_string(&bots.store().rows(bot, record.generation))
-                .unwrap_or_default();
-            if !mentions(&rows, path) {
-                return Err(refused());
+            let rows = bots.store().rows(bot, record.generation);
+            if let Some(call) = path.strip_prefix("call:") {
+                // A screenshot the bot's tool returned inline (computer use).
+                let bytes = rows.iter().find_map(|row| match row {
+                    crate::bots::store::Entry::Event {
+                        event:
+                            crate::events::AgentEvent::ToolResult {
+                                call_id, output, ..
+                            },
+                        ..
+                    } if call_id == call => inline_image(output),
+                    _ => None,
+                });
+                Source::Bytes(bytes.ok_or_else(refused)?)
+            } else {
+                if !mentions(&serde_json::to_string(&rows).unwrap_or_default(), path) {
+                    return Err(refused());
+                }
+                Source::File(resolve(path, Some(&bots.store().library(bot))))
             }
-            resolve(path, Some(&bots.store().library(bot)))
         }
     };
     piece(image, full, offset).await

@@ -1345,13 +1345,15 @@ export default function App() {
           multiple: question.multiple, freeText: question.allowFreeText,
         }))
       }
-      // A paired phone previews an image a task read: only a path one of the
+      // A paired phone previews an image a task read or saved: only a path one of the
       // task's tool calls named, and Rust reads and shrinks the file itself.
       if (name === 'phone_image_path') {
         const chat = chats.find((entry) => entry.id === args.taskId)
         const path = typeof args.path === 'string' ? args.path : ''
         const escaped = JSON.stringify(path).slice(1, -1)
-        const read = chat?.items.some((item) => item.kind === 'tool' && (item.input.includes(path) || item.input.includes(escaped)))
+        // A tool that read the file names it in its input; one that saved it (a screenshot), in its output.
+        const names = (text = '') => text.includes(path) || text.includes(escaped)
+        const read = chat?.items.some((item) => item.kind === 'tool' && (names(item.input) || names(item.output)))
         if (!path || !read) throw new Error('That image is not one this task read.')
         return { workspace: chat?.workspace ?? null }
       }

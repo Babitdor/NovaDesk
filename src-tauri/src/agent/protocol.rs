@@ -1218,7 +1218,10 @@ fn normalize(id: &str, frame: &Value, sink: &EventSink, frames: &mut cli::Frames
                         ) && item["exitCode"].as_i64().unwrap_or(0) == 0
                             && item["error"].is_null()
                             && item["result"]["isError"] != true,
-                        output: codex_output(item).chars().take(32_000).collect(),
+                        output: crate::tools::phone_image::stash_inline(codex_output(item))
+                            .chars()
+                            .take(32_000)
+                            .collect(),
                     });
                 }
             }
@@ -1248,7 +1251,9 @@ fn normalize(id: &str, frame: &Value, sink: &EventSink, frames: &mut cli::Frames
                     let _ = sink.send(AgentEvent::ToolResult {
                         call_id: update["toolCallId"].as_str().unwrap_or_default().into(),
                         ok: update["status"] == "completed",
-                        output: update["content"].to_string(),
+                        output: crate::tools::phone_image::stash_inline(
+                            update["content"].to_string(),
+                        ),
                     });
                 }
                 _ => {}
