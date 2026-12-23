@@ -46,6 +46,8 @@ export function progressLabel(progress: UpdateProgress | null): string {
         : megabytes(progress.downloaded)
       return percent === null ? `Downloading ${size}` : `Downloading ${size} · ${percent}%`
     }
+    case 'retrying':
+      return 'The connection to GitHub dropped. Trying again…'
     case 'installing':
       return 'Installing — Nova closes and reopens on the new version.'
   }

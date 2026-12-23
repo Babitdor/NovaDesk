@@ -132,7 +132,7 @@ export const checkAppUpdate = () => invoke<UpdateCheck>('check_app_update')
 /// each chunk's length, so `downloaded` is a total Rust summed, and `total` is
 /// whatever the release server advertised — `null` on a chunked response.
 export type UpdateProgress = {
-  stage: 'checking' | 'downloading' | 'installing'
+  stage: 'checking' | 'downloading' | 'retrying' | 'installing'
   downloaded: number
   total: number | null
 }

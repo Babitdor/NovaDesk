@@ -262,7 +262,14 @@ async fn run_update(app: &AppHandle, on: &Channel<UpdateProgress>) -> Result<(),
     let updater = app.updater().map_err(|err| {
         AppError::Agent(format!("Nova could not read its updater settings: {err}"))
     })?;
-    let update = updater.check().await.map_err(describe_update)?;
+    let mut tries = 0;
+    let update = loop {
+        tries += 1;
+        match updater.check().await {
+            Err(err) if dropped(&err) && tries < UPDATE_TRIES => pause(on, tries).await,
+            result => break result.map_err(describe_update)?,
+        }
+    };
     // `None` covers three cases the page treats the same way: an endpoint that
     // answered 204, a manifest whose version is not newer, and a comparator
     // that rejected the release.
@@ -273,21 +280,28 @@ async fn run_update(app: &AppHandle, on: &Channel<UpdateProgress>) -> Result<(),
         )));
     };
 
-    let mut downloaded = 0u64;
-    let bytes = update
-        .download(
-            |chunk, total| {
-                downloaded += chunk as u64;
-                let _ = on.send(UpdateProgress {
-                    stage: "downloading",
-                    downloaded,
-                    total,
-                });
-            },
-            || {},
-        )
-        .await
-        .map_err(describe_update)?;
+    let mut tries = 0;
+    let bytes = loop {
+        tries += 1;
+        let mut downloaded = 0u64;
+        let result = update
+            .download(
+                |chunk, total| {
+                    downloaded += chunk as u64;
+                    let _ = on.send(UpdateProgress {
+                        stage: "downloading",
+                        downloaded,
+                        total,
+                    });
+                },
+                || {},
+            )
+            .await;
+        match result {
+            Err(err) if dropped(&err) && tries < UPDATE_TRIES => pause(on, tries).await,
+            result => break result.map_err(describe_update)?,
+        }
+    };
 
     let _ = on.send(UpdateProgress {
         stage: "installing",
@@ -299,6 +313,26 @@ async fn run_update(app: &AppHandle, on: &Channel<UpdateProgress>) -> Result<(),
     // installer and, on Windows, kills this process so its files can move.
     update.install(bytes).map_err(describe_update)?;
     Ok(())
+}
+
+/// Tries per step (the check, the download) before a dropped connection is reported.
+const UPDATE_TRIES: u32 = 3;
+
+/// A request that never got an answer, or lost it midway: worth asking again.
+/// A refusal (a 404, a missing build, a bad signature) arrives as another
+/// variant and is reported at once.
+fn dropped(err: &tauri_plugin_updater::Error) -> bool {
+    matches!(err, tauri_plugin_updater::Error::Reqwest(_))
+}
+
+/// Tells the pane, then waits 2 s, then 4 s, before the next try.
+async fn pause(on: &Channel<UpdateProgress>, tries: u32) {
+    let _ = on.send(UpdateProgress {
+        stage: "retrying",
+        downloaded: 0,
+        total: None,
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(2 * u64::from(tries))).await;
 }
 
 /// Turns the updater's errors into the one sentence the pane has room for.
@@ -416,8 +450,18 @@ fn resident_bytes() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_newer, latest_page, published, tag_from, RELEASES};
+    use super::{dropped, is_newer, latest_page, published, tag_from, RELEASES};
     use crate::commands::settings::download_response;
+
+    #[test]
+    fn only_a_dropped_connection_is_tried_again() {
+        use tauri_plugin_updater::Error;
+        assert!(!dropped(&Error::ReleaseNotFound));
+        assert!(!dropped(&Error::Network(
+            "Download request failed with status: 404".into()
+        )));
+        assert!(!dropped(&Error::TargetNotFound("windows-x86_64".into())));
+    }
 
     #[test]
     fn a_release_tag_is_read_from_the_redirect_and_nowhere_else() {

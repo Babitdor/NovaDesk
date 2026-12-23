@@ -41,4 +41,5 @@ test('the label names the size, and the percent only when there is a total', () 
 test('installing says the window closes, and no progress reads as an empty line', () => {
   assert.match(progressLabel({ stage: 'installing', downloaded: 4 * MB, total: 4 * MB }), /closes and reopens/)
   assert.equal(progressLabel(null), '')
+  assert.match(progressLabel({ stage: 'retrying', downloaded: 0, total: null }), /dropped\. Trying again/)
 })
