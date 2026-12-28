@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import { REGISTRY, artifactKind, artifactSlug, segments, validate, type Segment } from '../../lib/genui'
 import { Markdown } from '../Markdown'
@@ -6,6 +6,8 @@ import { CodeBlock } from './Code'
 import { BlockKey, useGenUI } from './context'
 import { MermaidBlock } from './Diagrams'
 import { GenComponent } from './Widgets'
+
+const OpenUI = lazy(() => import('./OpenUI'))
 
 function Pending({ label }: { label: string }) {
   return <div className="genui-card genui-pending" aria-busy="true"><span className="genui-shimmer" />{label}…</div>
@@ -51,6 +53,7 @@ function Block({ block, streaming }: { block: Extract<Segment, { kind: 'block' }
   const spec = REGISTRY[block.lang]
   const checked = useMemo(() => spec && !pending ? validate(block.lang, block.body) : null, [spec, pending, block.lang, block.body])
   if (block.lang === 'artifact') return <ArtifactCard block={block} streaming={streaming} />
+  if (block.lang === 'openui-lang') return <Suspense fallback={<Pending label="Laying out" />}><OpenUI source={block.body} streaming={pending} /></Suspense>
   if (!spec) return <CodeBlock lang={block.lang} code={block.body} streaming={pending} />
   if (pending) return <Pending label={spec.pending} />
   if (!checked?.ok) return <CodeBlock lang={block.lang} code={block.body} note={checked?.error} />

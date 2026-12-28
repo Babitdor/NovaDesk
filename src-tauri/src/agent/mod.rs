@@ -92,6 +92,10 @@ const GENUI: &str = "\n\nRich replies: this chat renders some fenced code blocks
 - ```mermaid and ```math take plain Mermaid or LaTeX; inline math is \\( ... \\) and display math $$ ... $$. ```html and ```svg code blocks get a live preview, and ```js blocks a Run button that shows their console output.
 For a substantial standalone deliverable the user will view, use, or iterate on (a web page, app, game, calculator, dashboard, document, slide deck, diagram, or long code file), write an artifact instead: ```artifact id=short-id title=\"Readable title\" kind=html|react|markdown|slides|svg|mermaid|code language=python (language only for code). The body is the complete source. html is a full page; react is one TSX/JSX module whose default export is the root component (React 19, Tailwind classes work, other npm packages import from esm.sh). slides is Markdown with --- between slides. Artifacts run sandboxed with no network access: inline the data they need. An artifact can call window.nova.send(text) to offer a message to this chat; the user confirms before it is sent. To change an artifact, write it again in full under the same id; that becomes its next version. Keep explanation outside the block and short.";
 
+/// The OpenUI Lang guide, generated from src/lib/openui-schema.ts by
+/// `npm run openui:prompt`.
+const OPENUI: &str = include_str!("openui.txt");
+
 pub(super) fn desktop_instructions(
     profile: Option<&Personality>,
     tools: bool,
@@ -111,6 +115,8 @@ pub(super) fn desktop_instructions(
         text.push_str(" No Desktop tool bridge is provided for this session. Do not claim access to the app's tasks, board, or browser. If asked to act on them, explain that Desktop tools are unavailable and point to Settings > Tools.");
     }
     text.push_str(GENUI);
+    text.push_str("\n\n");
+    text.push_str(OPENUI);
     if let Some(profile) = profile {
         text.push_str("\n\nRole instructions:\n");
         text.push_str(&profile.system_prompt);
@@ -276,6 +282,9 @@ mod context_tests {
         let prompt = desktop_instructions(None, true, false);
         assert!(prompt.starts_with("You are running inside Nova Desktop"));
         assert!(prompt.contains("create_task/rename_task"));
+        assert!(prompt.contains("```openui-lang"));
+        // Passed on a command line: leave room under Windows' 32767 characters.
+        assert!(prompt.len() < 16_000, "{}", prompt.len());
         assert!(prompt.contains("embedded browser"));
         assert!(prompt.contains("built-in task checklist is not the Desktop task list"));
         assert!(prompt.contains("never claim a UI change without a successful tool result"));

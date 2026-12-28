@@ -4752,6 +4752,10 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   --code-keyword:#7c278e; --code-string:#287334; --code-number:#9c4215; --code-function:#795716; --code-type:#006b60; --code-property:#155d9c;
 }
 .genui-reply { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.openui-stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.openui-stack[data-direction='row'] { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
+.openui-stack[data-direction='row'] > * { flex: 1 1 240px; }
+.openui-stack h4 { margin: 0; }
 .genui-card {
   background: color-mix(in srgb, var(--panel) 70%, transparent);
   border: 1px solid var(--line);
