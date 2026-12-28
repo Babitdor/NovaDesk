@@ -2,7 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 
 import { createDownloads } from './downloads'
 
-import type { TranscriptionProfile, TranscriptionProvider } from './settings'
+import type { TranscriptionProfile, TranscriptionProvider, VoicePreferences } from './settings'
 
 // Voice: on-device dictation. The Rust side owns the catalogue, the downloads
 // and inference; this module is the typed boundary plus the microphone capture
@@ -90,6 +90,21 @@ export const voiceTranscribe = (request: {
 /// utterance does not pay for the load or ONNX's first-run setup.
 export const warmTranscriber = (modelId: string) =>
   voiceTranscribe({ modelId, language: undefined, samples: new Float32Array(8000), sampleRate: 16000, channels: 1 }).catch(() => {})
+
+/// Tells Rust which model or service dictation uses, so a phone talking to this
+/// computer is heard the same way. Settings live in this page's storage, which
+/// Rust cannot read; App sends this on start and on every change.
+export const mirrorVoiceForPhone = (voice: VoicePreferences) => {
+  const profile = voice.profiles.find((entry) => entry.id === voice.profileId)
+  return invoke<void>('voice_phone_set', {
+    choice: {
+      destination: voice.destination,
+      model: voice.model,
+      language: voice.language,
+      profile: profile ? { provider: profile.provider, model: profile.model, url: profile.url, key: profile.key } : null,
+    },
+  }).catch(() => {})
+}
 
 /// Where a hosted transcription service can be pointed, and the models it
 /// publishes. The table itself lives in Rust (transcribe/service.rs), so the

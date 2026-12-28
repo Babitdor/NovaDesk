@@ -370,6 +370,7 @@ pub fn run() {
         commands::voice::voice_cancel,
         commands::voice::voice_delete,
         commands::voice::voice_transcribe,
+        commands::voice::voice_phone_set,
         commands::transcribe::transcribe_providers,
         commands::transcribe::voice_transcribe_service,
         commands::voice::voice_engine_ready,

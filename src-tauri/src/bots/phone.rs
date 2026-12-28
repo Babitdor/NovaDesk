@@ -17,7 +17,10 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::bots as cmd;
+use crate::commands::voice;
 use crate::error::AppError;
+use crate::transcribe::service;
+use crate::voice::audio;
 use crate::AppState;
 
 /// The tools a paired phone may call here.
@@ -58,6 +61,7 @@ const NAMES: &[&str] = &[
     "blob_read",
     "upload",
     "transcribe",
+    "warm_voice",
 ];
 
 /// Base64 characters per piece: a piece and its envelope stay inside one relay
@@ -182,6 +186,10 @@ async fn run(name: &str, a: &Value, app: &AppHandle) -> Result<Value, AppError> 
             let text = transcribe(app, &take(&UPLOADS, &get::<String>(a, "audio")?)?).await?;
             Ok(json!({ "text": text }))
         }
+        "warm_voice" => {
+            warm(app);
+            Ok(json!({ "ok": true }))
+        }
         _ => Err(AppError::Agent(
             "that tool is not available to phones".into(),
         )),
@@ -294,39 +302,75 @@ async fn send(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
     Ok(json!({ "text": text }))
 }
 
+/// A phone's recording to words, by the model or service chosen in NovaDesk
+/// Settings, Voice. The samples go straight to the engine at 16 kHz mono, with
+/// the quiet before and after the speech cut off.
 async fn transcribe(app: &AppHandle, base64: &str) -> Result<String, AppError> {
     let bytes = STANDARD
         .decode(base64)
         .map_err(|_| AppError::Voice("The recording arrived damaged".into()))?;
-    let (samples, rate, channels) =
-        tauri::async_runtime::spawn_blocking(move || decode_audio(bytes))
-            .await
-            .map_err(|error| AppError::Voice(error.to_string()))??;
-    // ponytail: the first installed model, since the owner's choice lives in the
-    // page's preferences; mirror that choice to Rust if people install several.
-    let model = crate::commands::voice::voice_installed(app.clone())?
-        .into_iter()
-        .next()
+    let samples = tauri::async_runtime::spawn_blocking(move || {
+        let (samples, rate, channels) = decode_audio(bytes)?;
+        let samples = audio::to_model_input(&samples, channels, rate)?;
+        Ok::<_, AppError>(audio::trim_silence(&samples).to_vec())
+    })
+    .await
+    .map_err(|error| AppError::Voice(error.to_string()))??;
+    if samples.is_empty() {
+        return Ok(String::new()); // the caller says nothing was heard
+    }
+    let choice = voice::phone_voice();
+    let language = choice.as_ref().map(|choice| choice.language.clone());
+    if let Some(profile) = service_profile(choice.as_ref()) {
+        let language =
+            language.filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("all"));
+        let heard =
+            service::transcribe(profile, &samples, audio::TARGET_RATE, language.as_deref()).await?;
+        return Ok(heard.text.trim().to_owned());
+    }
+    let model = phone_model(app, choice.as_ref())?;
+    let heard = voice::transcribe_samples(app, &model, language, samples).await?;
+    Ok(heard.text.trim().to_owned())
+}
+
+/// The hosted service, when that is where the owner sends dictation.
+fn service_profile(choice: Option<&voice::PhoneVoice>) -> Option<&service::Profile> {
+    choice
+        .filter(|choice| choice.destination == "service")
+        .and_then(|choice| choice.profile.as_ref())
+}
+
+/// The owner's downloaded model, or the first one installed when the choice is
+/// unknown (the page has not started yet) or no longer on disk.
+fn phone_model(app: &AppHandle, choice: Option<&voice::PhoneVoice>) -> Result<String, AppError> {
+    let installed = voice::voice_installed(app.clone())?;
+    choice
+        .map(|choice| choice.model.clone())
+        .filter(|model| installed.contains(model))
+        .or_else(|| installed.into_iter().next())
         .ok_or_else(|| {
             AppError::Voice("Install a speech-to-text model in NovaDesk Settings, Voice to talk to bots from the phone.".into())
-        })?;
-    let encoded = STANDARD.encode(
-        samples
-            .iter()
-            .flat_map(|sample| sample.to_le_bytes())
-            .collect::<Vec<u8>>(),
-    );
-    let result = crate::commands::voice::voice_transcribe(
-        app.clone(),
-        model,
-        None,
-        encoded,
-        rate,
-        channels,
-        app.state::<AppState>(),
-    )
-    .await?;
-    Ok(result.text.trim().to_owned())
+        })
+}
+
+/// The phone has opened its microphone: load the model while the person talks.
+/// Returns at once; a hosted service has nothing to load.
+fn warm(app: &AppHandle) {
+    let choice = voice::phone_voice();
+    if service_profile(choice.as_ref()).is_some() {
+        return;
+    }
+    let Some(model) = phone_model(app, choice.as_ref())
+        .ok()
+        .and_then(|id| crate::voice::catalog::find(&id))
+    else {
+        return;
+    };
+    let Ok(dir) = crate::voice::download::model_dir(app, model.id) else {
+        return;
+    };
+    let engine = app.state::<AppState>().voice.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.warm(model, &dir));
 }
 
 /// The phone's recording (AAC in MP4, as expo-audio's preset writes it) as

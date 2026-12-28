@@ -114,6 +114,35 @@ impl VoiceEngine {
             prep_ms: 0,
         })
     }
+
+    /// Loads `model` ahead of the speech it will hear, and runs it once on half a
+    /// second of silence so the first real take pays neither the load nor the
+    /// runtime's first-run setup. A model already resident only has its idle
+    /// clock reset; an engine busy transcribing is warm already, so it is left alone.
+    pub fn warm(&self, model: &'static Model, dir: &Path) {
+        let Ok(mut guard) = self.loaded.try_lock() else {
+            return;
+        };
+        if let Some(loaded) = guard
+            .as_mut()
+            .filter(|loaded| loaded.id == model.id && loaded.used.elapsed() <= IDLE)
+        {
+            loaded.used = Instant::now();
+            return;
+        }
+        if !model.supported || model.required.iter().any(|name| !dir.join(name).is_file()) {
+            return;
+        }
+        *guard = None;
+        let Ok(mut loaded) = load(model, dir) else {
+            return; // the real take reports why
+        };
+        let _ = loaded
+            .model
+            .transcribe(&[0.0; 8_000], &TranscribeOptions::default());
+        loaded.used = Instant::now();
+        *guard = Some(loaded);
+    }
 }
 
 /// The file suffix the engine looks for, taken from the catalogue rather than

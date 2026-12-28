@@ -58,6 +58,7 @@ import {
   type AgentId, type HarnessCapabilities, type ModelSelection, type Preferences, type ScheduleRun,
 } from './lib/settings'
 import { allNovaSlashCommands, desktopSlashCommands, novaSlashCommands } from './lib/slash'
+import { mirrorVoiceForPhone } from './lib/voice'
 
 const WORKSPACE_KEY = 'nova.desktop.workspace'
 /// The one task NovaConnect devices follow, kept across restarts.
@@ -276,6 +277,11 @@ export default function App() {
   useEffect(() => {
     void setCrashPolicy(preferences.restartAfterCrash, preferences.crashReports).catch(() => {})
   }, [preferences.restartAfterCrash, preferences.crashReports])
+
+  // A phone's voice is heard by the model or service chosen here.
+  useEffect(() => {
+    void mirrorVoiceForPhone(preferences.voice)
+  }, [preferences.voice])
 
   useEffect(() => {
     void setQuickLauncher(preferences.quickLauncher, preferences.quickLauncherShortcut).catch((err) => {

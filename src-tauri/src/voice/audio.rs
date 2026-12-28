@@ -131,9 +131,72 @@ pub fn decode_ipc(encoded: &str, channels: u16, rate: u32) -> Result<Vec<f32>, A
     to_model_input(&interleaved, channels, rate)
 }
 
+/// 20 ms at 16 kHz: the step the loudness is judged in.
+const FRAME: usize = 320;
+/// Kept either side of the speech, so a soft first or last sound is not clipped.
+const PAD: usize = 4_800;
+
+/// 16 kHz mono samples without the quiet before the first word and after the
+/// last. A phone's take opens on the wait before you speak and closes on the
+/// pause that ended your turn; a model spends time on both and, given silence,
+/// tends to invent words ("Thank you."). Quiet is judged against the take's own
+/// loudest frame, so a soft speaker and a loud one trim alike. A take with no
+/// sound at all comes back empty.
+pub fn trim_silence(samples: &[f32]) -> &[f32] {
+    let rms: Vec<f32> = samples
+        .chunks(FRAME)
+        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
+        .collect();
+    let loudest = rms.iter().copied().fold(0.0, f32::max);
+    let quiet = (loudest * 0.1).max(0.002);
+    let (Some(first), Some(last)) = (
+        rms.iter().position(|&level| level > quiet),
+        rms.iter().rposition(|&level| level > quiet),
+    ) else {
+        return &[];
+    };
+    let start = (first * FRAME).saturating_sub(PAD);
+    let end = ((last + 1) * FRAME + PAD).min(samples.len());
+    &samples[start..end]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone(len: usize, level: f32) -> Vec<f32> {
+        (0..len).map(|i| level * (i as f32 * 0.3).sin()).collect()
+    }
+
+    #[test]
+    fn the_quiet_around_speech_is_cut_with_a_margin_kept() {
+        let silence = vec![0.0005; 32_000]; // 2 s of room noise either side
+        let speech = tone(16_000, 0.4);
+        let take = [silence.clone(), speech, silence].concat();
+        let kept = trim_silence(&take);
+        assert!(
+            kept.len() >= 16_000 && kept.len() <= 16_000 + 2 * PAD + 2 * FRAME,
+            "{}",
+            kept.len()
+        );
+        assert!(
+            kept.iter().any(|s| s.abs() > 0.3),
+            "the speech itself stays"
+        );
+    }
+
+    #[test]
+    fn a_soft_speaker_is_trimmed_like_a_loud_one() {
+        let take = [vec![0.0; 16_000], tone(8_000, 0.03), vec![0.0; 16_000]].concat();
+        assert!(trim_silence(&take).len() < 8_000 + 2 * PAD + 2 * FRAME);
+    }
+
+    #[test]
+    fn a_silent_take_is_empty_and_all_speech_is_kept_whole() {
+        assert!(trim_silence(&[0.0; 16_000]).is_empty());
+        let speech = tone(16_000, 0.4);
+        assert_eq!(trim_silence(&speech).len(), speech.len());
+    }
 
     #[test]
     fn the_ipc_shape_is_read_as_little_endian_f32() {

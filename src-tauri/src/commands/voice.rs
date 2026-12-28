@@ -1,10 +1,14 @@
 //! Voice commands: catalogue, downloads and transcription.
 
+use std::sync::Mutex;
+
+use serde::Deserialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
+use crate::transcribe::service::Profile;
 use crate::voice::audio;
 use crate::voice::catalog::{self, ModelView};
 use crate::voice::download::{self, Progress};
@@ -99,7 +103,6 @@ pub async fn voice_transcribe(
     samples: String,
     sample_rate: u32,
     channels: u16,
-    state: State<'_, AppState>,
 ) -> Result<Transcription, AppError> {
     let model = catalog::find(&model_id)
         .ok_or_else(|| AppError::Voice(format!("Nova does not know a model called {model_id}")))?;
@@ -111,19 +114,59 @@ pub async fn voice_transcribe(
                 .to_string(),
         ));
     }
-    let dir = download::model_dir(&app, model.id)?;
     let prepared = std::time::Instant::now();
     let samples = audio::decode_ipc(&samples, channels, sample_rate)?;
     let prep_ms = prepared.elapsed().as_millis() as u64;
-    let language = language.filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("all"));
+    transcribe_samples(&app, &model_id, language, samples)
+        .await
+        .map(|done| Transcription { prep_ms, ..done })
+}
 
-    let engine = state.voice.clone();
+/// 16 kHz mono samples through a downloaded model, off the async runtime.
+pub async fn transcribe_samples(
+    app: &AppHandle,
+    model_id: &str,
+    language: Option<String>,
+    samples: Vec<f32>,
+) -> Result<Transcription, AppError> {
+    let model = catalog::find(model_id)
+        .ok_or_else(|| AppError::Voice(format!("Nova does not know a model called {model_id}")))?;
+    let dir = download::model_dir(app, model.id)?;
+    let language = language.filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("all"));
+    let engine = app.state::<AppState>().voice.clone();
     tauri::async_runtime::spawn_blocking(move || {
         engine.transcribe(model, &dir, language.as_deref(), &samples)
     })
     .await
     .map_err(|err| AppError::Voice(format!("the transcription task failed: {err}")))?
-    .map(|done| Transcription { prep_ms, ..done })
+}
+
+/// The page's dictation choice. Settings live in the page's storage, so the
+/// page sends this whenever it loads or the choice changes, and a phone talking
+/// to this computer is heard by the same model or service the owner picked.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneVoice {
+    /// "off", "local" or "service", as the page names them.
+    pub destination: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub profile: Option<Profile>,
+}
+
+// ponytail: in memory only; the page sends it again every time it starts.
+static PHONE: Mutex<Option<PhoneVoice>> = Mutex::new(None);
+
+#[tauri::command]
+pub fn voice_phone_set(choice: PhoneVoice) {
+    *PHONE.lock().expect("phone voice") = Some(choice);
+}
+
+pub fn phone_voice() -> Option<PhoneVoice> {
+    PHONE.lock().ok()?.clone()
 }
 
 /// Whether ONNX Runtime actually starts in this process.
