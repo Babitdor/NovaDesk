@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::error::AppError;
 
@@ -554,6 +554,35 @@ pub fn report(days: u64) -> UsageReport {
     }
 }
 
+/// The last week for a paired phone, in the shape NovaCode's `read_usage` sends.
+/// Harnesses with nothing recorded are left out.
+pub fn for_phone() -> Value {
+    phone_shape(&report(7))
+}
+
+fn phone_shape(report: &UsageReport) -> Value {
+    let plans: Vec<Value> = report
+        .harnesses
+        .iter()
+        .filter(|h| h.messages > 0 || !h.rate_limits.is_empty())
+        .map(|h| {
+            let windows: Vec<Value> = h
+                .rate_limits
+                .iter()
+                .map(|l| json!({ "label": l.label, "used": l.used_percent / 100.0, "resetsAt": l.resets_at }))
+                .collect();
+            json!({
+                "name": h.name,
+                "windows": windows,
+                "days": report.days,
+                "tokens": h.total,
+                "cost": h.cost,
+            })
+        })
+        .collect();
+    json!({ "plans": plans })
+}
+
 /// Reads every harness's local usage for the last `days` days (1 to 90).
 #[tauri::command]
 pub async fn harness_usage(days: Option<u64>) -> Result<UsageReport, AppError> {
@@ -566,7 +595,29 @@ pub async fn harness_usage(days: Option<u64>) -> Result<UsageReport, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn phones_get_only_harnesses_with_something_to_show() {
+        let report = UsageReport {
+            days: 7,
+            generated_at: 0,
+            harnesses: vec![
+                base("nova", "Nova"),
+                HarnessUsage {
+                    rate_limits: vec![RateLimit {
+                        label: "Weekly window".into(),
+                        used_percent: 20.0,
+                        window_minutes: None,
+                        resets_at: Some(5),
+                    }],
+                    ..base("codex", "Codex")
+                },
+            ],
+        };
+        let value = phone_shape(&report);
+        assert_eq!(value["plans"].as_array().unwrap().len(), 1);
+        assert_eq!(value["plans"][0]["windows"][0]["used"], 0.2);
+    }
 
     #[test]
     fn iso_timestamps_parse_to_unix_seconds() {

@@ -272,6 +272,14 @@ async fn reply(call: &Value, app: &AppHandle, state: &AppState) -> Value {
                     tool_content(json!({ "commands": phone_commands() }), false),
                 );
             }
+            if name == "read_usage" {
+                let body =
+                    match tokio::task::spawn_blocking(crate::commands::usage::for_phone).await {
+                        Ok(value) => tool_content(value, false),
+                        Err(err) => tool_content(json!(err.to_string()), true),
+                    };
+                return result_body(id, body);
+            }
             if name == "read_image" {
                 let body = match phone_image(app, state, &arguments).await {
                     Ok(value) => tool_content(value, false),
