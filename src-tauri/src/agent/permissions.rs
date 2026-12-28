@@ -64,195 +64,6 @@ struct Pending {
     payload: serde_json::Value,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::{BoxFut, TurnRequest};
-    use crate::events::FinishReason;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
-    use tokio_util::sync::CancellationToken;
-
-    #[derive(Default)]
-    struct Mock {
-        replies: AtomicUsize,
-        fail_once: AtomicBool,
-    }
-    impl AgentBackend for Mock {
-        fn start<'a>(
-            &'a self,
-            _: TurnRequest,
-            _: EventSink,
-            _: CancellationToken,
-        ) -> BoxFut<'a, Result<FinishReason, AppError>> {
-            Box::pin(async { Ok(FinishReason::Completed) })
-        }
-        fn respond<'a>(&'a self, _: String, _: InterruptReply) -> BoxFut<'a, Result<(), AppError>> {
-            Box::pin(async move {
-                if self.fail_once.swap(false, Ordering::SeqCst) {
-                    return Err(AppError::Agent("fixture write failed".into()));
-                }
-                self.replies.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn phones_see_only_their_tasks_open_tool_and_plan_requests() {
-        let permissions = Permissions::default();
-        let mock = Arc::new(Mock::default());
-        let (sink, _) = crate::events::testutil::collect_events();
-        let payload = serde_json::json!({ "toolCall": { "title": "rm -rf build" } });
-        for (turn, id, kind, task) in [
-            ("t1", "a", "tool", "task-1"),
-            ("t1", "b", "question", "task-1"),
-            ("t2", "c", "plan", "task-2"),
-        ] {
-            permissions.register(turn, id, kind, false, mock.clone(), sink.clone());
-            permissions.describe(turn, id, task, &payload);
-        }
-        permissions.register(
-            "t1",
-            "undescribed",
-            "tool",
-            false,
-            mock.clone(),
-            sink.clone(),
-        );
-        let open = permissions.pending_for("task-1");
-        assert_eq!(
-            open.len(),
-            1,
-            "questions and undescribed requests stay on the computer"
-        );
-        assert_eq!(
-            (open[0].0.as_str(), open[0].1.as_str(), open[0].2.as_str()),
-            ("t1", "a", "tool")
-        );
-        assert_eq!(open[0].3, payload);
-        assert!(permissions.pending_for("").is_empty());
-        permissions
-            .respond("t1", "a", InterruptReply::Tool { approve: true })
-            .await
-            .unwrap();
-        assert!(
-            permissions.pending_for("task-1").is_empty(),
-            "answered once"
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_requests_are_bound_to_turns_and_failed_answers_can_retry() {
-        let permissions = Permissions::default();
-        let mock = Arc::new(Mock::default());
-        mock.fail_once.store(true, Ordering::SeqCst);
-        let (sink, _) = crate::events::testutil::collect_events();
-        permissions.register("a", "same-id", "tool", false, mock.clone(), sink.clone());
-        permissions.register("b", "same-id", "tool", false, mock.clone(), sink);
-        assert!(permissions
-            .respond("wrong", "same-id", InterruptReply::Tool { approve: true })
-            .await
-            .is_err());
-        assert!(permissions
-            .respond("a", "same-id", InterruptReply::Tool { approve: true })
-            .await
-            .is_err());
-        permissions
-            .respond("a", "same-id", InterruptReply::Tool { approve: false })
-            .await
-            .unwrap();
-        assert_eq!(permissions.pending.lock().unwrap().len(), 1);
-        permissions.finish("b");
-        assert!(permissions.pending.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn toggle_applies_to_pending_tools_and_plans_but_never_questions() {
-        let permissions = Permissions::default();
-        let mock = Arc::new(Mock::default());
-        let (sink, _) = crate::events::testutil::collect_events();
-        for kind in ["tool", "plan", "question"] {
-            permissions.register("turn", kind, kind, false, mock.clone(), sink.clone());
-        }
-        permissions.set_automatic(true).await;
-        assert_eq!(mock.replies.load(Ordering::SeqCst), 2);
-        assert!(permissions
-            .pending
-            .lock()
-            .unwrap()
-            .contains_key(&("turn".into(), "question".into())));
-        permissions.set_automatic(false).await;
-        permissions.register("turn", "later", "tool", false, mock.clone(), sink);
-        assert_eq!(mock.replies.load(Ordering::SeqCst), 2);
-        permissions.finish("turn");
-    }
-    #[test]
-    fn edit_classification_is_adapter_specific_and_mixed_batches_require_review() {
-        use serde_json::json;
-        for (backend, payload) in [
-            (
-                "nova",
-                json!({"action_requests":[{"name":"write_file"},{"name":"edit_file"}]}),
-            ),
-            ("claude", json!({"tool_name":"Edit"})),
-            (
-                "codex",
-                json!({"desktopMethod":"item/fileChange/requestApproval"}),
-            ),
-            ("pi", json!({"detail":"{\"tool\":\"write\"}"})),
-            ("opencode", json!({"toolCall":{"kind":"edit"}})),
-        ] {
-            assert!(file_edit(backend, &payload), "{backend}: {payload}");
-        }
-        for (backend, payload) in [
-            (
-                "nova",
-                json!({"action_requests":[{"name":"write_file"},{"name":"execute"}]}),
-            ),
-            ("nova", json!({"action_requests":[]})),
-            ("claude", json!({"tool_name":"Bash"})),
-            ("claude", json!({"tool_name":"mcp__external__Write"})),
-            (
-                "codex",
-                json!({"desktopMethod":"item/commandExecution/requestApproval"}),
-            ),
-            ("codex", json!({"changes":{"a.txt":{} }})),
-            ("pi", json!({"detail":"{\"tool\":\"bash\"}"})),
-            (
-                "hermes",
-                json!({"toolCall":{"title":"edit files","kind":"execute"}}),
-            ),
-            ("unknown", json!({"toolCall":{"kind":"edit"}})),
-        ] {
-            assert!(!file_edit(backend, &payload), "{backend}: {payload}");
-        }
-    }
-
-    #[tokio::test]
-    async fn accept_edits_releases_only_edits_and_plan_approves_nothing() {
-        let permissions = Permissions::default();
-        let mock = Arc::new(Mock::default());
-        let (sink, _) = crate::events::testutil::collect_events();
-        for (id, kind, edit) in [
-            ("edit", "tool", true),
-            ("command", "tool", false),
-            ("plan", "plan", false),
-            ("question", "question", true),
-        ] {
-            permissions.register("turn", id, kind, edit, mock.clone(), sink.clone());
-        }
-        permissions.set_mode(ApprovalMode::AcceptEdits).await;
-        assert_eq!(mock.replies.load(Ordering::SeqCst), 1);
-        assert_eq!(permissions.pending.lock().unwrap().len(), 3);
-        permissions.register("turn", "later", "tool", true, mock.clone(), sink);
-        permissions.enter_plan();
-        permissions.answer_automatic("turn", "later").await;
-        assert_eq!(mock.replies.load(Ordering::SeqCst), 1);
-        assert_eq!(permissions.mode(), ApprovalMode::Plan);
-        assert!(serde_json::from_str::<ApprovalMode>("\"unknown\"").is_err());
-    }
-}
-
 /// The turn is part of the key: harness request IDs are not globally unique.
 #[derive(Clone, Default)]
 pub struct Permissions {
@@ -446,5 +257,194 @@ impl Permissions {
             });
             false
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{BoxFut, TurnRequest};
+    use crate::events::FinishReason;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Default)]
+    struct Mock {
+        replies: AtomicUsize,
+        fail_once: AtomicBool,
+    }
+    impl AgentBackend for Mock {
+        fn start<'a>(
+            &'a self,
+            _: TurnRequest,
+            _: EventSink,
+            _: CancellationToken,
+        ) -> BoxFut<'a, Result<FinishReason, AppError>> {
+            Box::pin(async { Ok(FinishReason::Completed) })
+        }
+        fn respond<'a>(&'a self, _: String, _: InterruptReply) -> BoxFut<'a, Result<(), AppError>> {
+            Box::pin(async move {
+                if self.fail_once.swap(false, Ordering::SeqCst) {
+                    return Err(AppError::Agent("fixture write failed".into()));
+                }
+                self.replies.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn phones_see_only_their_tasks_open_tool_and_plan_requests() {
+        let permissions = Permissions::default();
+        let mock = Arc::new(Mock::default());
+        let (sink, _) = crate::events::testutil::collect_events();
+        let payload = serde_json::json!({ "toolCall": { "title": "rm -rf build" } });
+        for (turn, id, kind, task) in [
+            ("t1", "a", "tool", "task-1"),
+            ("t1", "b", "question", "task-1"),
+            ("t2", "c", "plan", "task-2"),
+        ] {
+            permissions.register(turn, id, kind, false, mock.clone(), sink.clone());
+            permissions.describe(turn, id, task, &payload);
+        }
+        permissions.register(
+            "t1",
+            "undescribed",
+            "tool",
+            false,
+            mock.clone(),
+            sink.clone(),
+        );
+        let open = permissions.pending_for("task-1");
+        assert_eq!(
+            open.len(),
+            1,
+            "questions and undescribed requests stay on the computer"
+        );
+        assert_eq!(
+            (open[0].0.as_str(), open[0].1.as_str(), open[0].2.as_str()),
+            ("t1", "a", "tool")
+        );
+        assert_eq!(open[0].3, payload);
+        assert!(permissions.pending_for("").is_empty());
+        permissions
+            .respond("t1", "a", InterruptReply::Tool { approve: true })
+            .await
+            .unwrap();
+        assert!(
+            permissions.pending_for("task-1").is_empty(),
+            "answered once"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_are_bound_to_turns_and_failed_answers_can_retry() {
+        let permissions = Permissions::default();
+        let mock = Arc::new(Mock::default());
+        mock.fail_once.store(true, Ordering::SeqCst);
+        let (sink, _) = crate::events::testutil::collect_events();
+        permissions.register("a", "same-id", "tool", false, mock.clone(), sink.clone());
+        permissions.register("b", "same-id", "tool", false, mock.clone(), sink);
+        assert!(permissions
+            .respond("wrong", "same-id", InterruptReply::Tool { approve: true })
+            .await
+            .is_err());
+        assert!(permissions
+            .respond("a", "same-id", InterruptReply::Tool { approve: true })
+            .await
+            .is_err());
+        permissions
+            .respond("a", "same-id", InterruptReply::Tool { approve: false })
+            .await
+            .unwrap();
+        assert_eq!(permissions.pending.lock().unwrap().len(), 1);
+        permissions.finish("b");
+        assert!(permissions.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn toggle_applies_to_pending_tools_and_plans_but_never_questions() {
+        let permissions = Permissions::default();
+        let mock = Arc::new(Mock::default());
+        let (sink, _) = crate::events::testutil::collect_events();
+        for kind in ["tool", "plan", "question"] {
+            permissions.register("turn", kind, kind, false, mock.clone(), sink.clone());
+        }
+        permissions.set_automatic(true).await;
+        assert_eq!(mock.replies.load(Ordering::SeqCst), 2);
+        assert!(permissions
+            .pending
+            .lock()
+            .unwrap()
+            .contains_key(&("turn".into(), "question".into())));
+        permissions.set_automatic(false).await;
+        permissions.register("turn", "later", "tool", false, mock.clone(), sink);
+        assert_eq!(mock.replies.load(Ordering::SeqCst), 2);
+        permissions.finish("turn");
+    }
+    #[test]
+    fn edit_classification_is_adapter_specific_and_mixed_batches_require_review() {
+        use serde_json::json;
+        for (backend, payload) in [
+            (
+                "nova",
+                json!({"action_requests":[{"name":"write_file"},{"name":"edit_file"}]}),
+            ),
+            ("claude", json!({"tool_name":"Edit"})),
+            (
+                "codex",
+                json!({"desktopMethod":"item/fileChange/requestApproval"}),
+            ),
+            ("pi", json!({"detail":"{\"tool\":\"write\"}"})),
+            ("opencode", json!({"toolCall":{"kind":"edit"}})),
+        ] {
+            assert!(file_edit(backend, &payload), "{backend}: {payload}");
+        }
+        for (backend, payload) in [
+            (
+                "nova",
+                json!({"action_requests":[{"name":"write_file"},{"name":"execute"}]}),
+            ),
+            ("nova", json!({"action_requests":[]})),
+            ("claude", json!({"tool_name":"Bash"})),
+            ("claude", json!({"tool_name":"mcp__external__Write"})),
+            (
+                "codex",
+                json!({"desktopMethod":"item/commandExecution/requestApproval"}),
+            ),
+            ("codex", json!({"changes":{"a.txt":{} }})),
+            ("pi", json!({"detail":"{\"tool\":\"bash\"}"})),
+            (
+                "hermes",
+                json!({"toolCall":{"title":"edit files","kind":"execute"}}),
+            ),
+            ("unknown", json!({"toolCall":{"kind":"edit"}})),
+        ] {
+            assert!(!file_edit(backend, &payload), "{backend}: {payload}");
+        }
+    }
+
+    #[tokio::test]
+    async fn accept_edits_releases_only_edits_and_plan_approves_nothing() {
+        let permissions = Permissions::default();
+        let mock = Arc::new(Mock::default());
+        let (sink, _) = crate::events::testutil::collect_events();
+        for (id, kind, edit) in [
+            ("edit", "tool", true),
+            ("command", "tool", false),
+            ("plan", "plan", false),
+            ("question", "question", true),
+        ] {
+            permissions.register("turn", id, kind, edit, mock.clone(), sink.clone());
+        }
+        permissions.set_mode(ApprovalMode::AcceptEdits).await;
+        assert_eq!(mock.replies.load(Ordering::SeqCst), 1);
+        assert_eq!(permissions.pending.lock().unwrap().len(), 3);
+        permissions.register("turn", "later", "tool", true, mock.clone(), sink);
+        permissions.enter_plan();
+        permissions.answer_automatic("turn", "later").await;
+        assert_eq!(mock.replies.load(Ordering::SeqCst), 1);
+        assert_eq!(permissions.mode(), ApprovalMode::Plan);
+        assert!(serde_json::from_str::<ApprovalMode>("\"unknown\"").is_err());
     }
 }
