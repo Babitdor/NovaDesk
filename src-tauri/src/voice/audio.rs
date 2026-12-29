@@ -132,7 +132,7 @@ pub fn decode_ipc(encoded: &str, channels: u16, rate: u32) -> Result<Vec<f32>, A
 }
 
 /// 20 ms at 16 kHz: the step the loudness is judged in.
-const FRAME: usize = 320;
+pub const FRAME: usize = 320;
 /// Kept either side of the speech, so a soft first or last sound is not clipped.
 const PAD: usize = 4_800;
 
@@ -143,12 +143,8 @@ const PAD: usize = 4_800;
 /// loudest frame, so a soft speaker and a loud one trim alike. A take with no
 /// sound at all comes back empty.
 pub fn trim_silence(samples: &[f32]) -> &[f32] {
-    let rms: Vec<f32> = samples
-        .chunks(FRAME)
-        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
-        .collect();
-    let loudest = rms.iter().copied().fold(0.0, f32::max);
-    let quiet = (loudest * 0.1).max(0.002);
+    let rms = frame_levels(samples);
+    let quiet = quiet_level(&rms);
     let (Some(first), Some(last)) = (
         rms.iter().position(|&level| level > quiet),
         rms.iter().rposition(|&level| level > quiet),
@@ -158,6 +154,21 @@ pub fn trim_silence(samples: &[f32]) -> &[f32] {
     let start = (first * FRAME).saturating_sub(PAD);
     let end = ((last + 1) * FRAME + PAD).min(samples.len());
     &samples[start..end]
+}
+
+/// The loudness (RMS) of each [`FRAME`] of `samples`.
+pub fn frame_levels(samples: &[f32]) -> Vec<f32> {
+    samples
+        .chunks(FRAME)
+        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
+        .collect()
+}
+
+/// At or under this, a frame is quiet: a tenth of the loudest, so a soft
+/// speaker and a loud one are judged alike, and never above room noise.
+pub fn quiet_level(levels: &[f32]) -> f32 {
+    let loudest = levels.iter().copied().fold(0.0, f32::max);
+    (loudest * 0.1).max(0.002)
 }
 
 #[cfg(test)]

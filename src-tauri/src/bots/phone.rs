@@ -20,7 +20,7 @@ use crate::commands::bots as cmd;
 use crate::commands::voice;
 use crate::error::AppError;
 use crate::transcribe::service;
-use crate::voice::audio;
+use crate::voice::{audio, live};
 use crate::AppState;
 
 /// The tools a paired phone may call here.
@@ -62,6 +62,7 @@ const NAMES: &[&str] = &[
     "upload",
     "transcribe",
     "warm_voice",
+    "voice_stream",
 ];
 
 /// Base64 characters per piece: a piece and its envelope stay inside one relay
@@ -77,6 +78,8 @@ const LIBRARY_MAX: u64 = 25 * 1024 * 1024;
 /// Longest reply read aloud in one synthesis.
 const SPEAK_MAX: usize = 2_000;
 const FRAME_WIDTH: u32 = 1024;
+/// How long the words of a live take wait for its last piece and phrase.
+const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Stashed payloads, newest last. ponytail: a short list, not an LRU; a phone
 /// reads a piece within seconds of asking.
@@ -183,13 +186,16 @@ async fn run(name: &str, a: &Value, app: &AppHandle) -> Result<Value, AppError> 
         "upload" => upload(a),
         // Speech to text for the composer: the words come back, nothing is sent.
         "transcribe" => {
-            let text = transcribe(app, &take(&UPLOADS, &get::<String>(a, "audio")?)?).await?;
+            let text = heard(app, a)
+                .await?
+                .ok_or_else(|| AppError::Voice("No recording was sent".into()))?;
             Ok(json!({ "text": text }))
         }
         "warm_voice" => {
             warm(app);
             Ok(json!({ "ok": true }))
         }
+        "voice_stream" => voice_stream(app, a),
         _ => Err(AppError::Agent(
             "that tool is not available to phones".into(),
         )),
@@ -282,14 +288,13 @@ fn rows(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
     }))
 }
 
-/// A message, typed or spoken: `audio` names an upload, transcribed here with
-/// the first installed speech-to-text model and sent as a voice turn.
+/// A message, typed or spoken: a recording (see [`recording`]) is transcribed
+/// here with the chosen speech-to-text model and sent as a voice turn.
 async fn send(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
     let id: String = get(a, "id")?;
     let mut text = a["text"].as_str().unwrap_or_default().trim().to_owned();
     let mut voice = a["voice"].as_bool().unwrap_or(false);
-    if let Some(key) = a["audio"].as_str() {
-        let heard = transcribe(app, &take(&UPLOADS, key)?).await?;
+    if let Some(heard) = heard(app, a).await? {
         text = [text, heard].join("\n").trim().to_owned();
         voice = true;
     }
@@ -302,20 +307,112 @@ async fn send(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
     Ok(json!({ "text": text }))
 }
 
+/// What the phone said, if it sent speech: a live stream (`voiceStream`, see
+/// [`voice_stream`]) or a recording (see [`recording`]).
+async fn heard(app: &AppHandle, a: &Value) -> Result<Option<String>, AppError> {
+    if let Some(id) = a["voiceStream"].as_str() {
+        return stream_words(app, id).await.map(Some);
+    }
+    match recording(a)? {
+        Some(recording) => transcribe(app, &recording).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 /// A phone's recording to words, by the model or service chosen in NovaDesk
-/// Settings, Voice. The samples go straight to the engine at 16 kHz mono, with
-/// the quiet before and after the speech cut off.
+/// Settings, Voice.
 async fn transcribe(app: &AppHandle, base64: &str) -> Result<String, AppError> {
     let bytes = STANDARD
         .decode(base64)
         .map_err(|_| AppError::Voice("The recording arrived damaged".into()))?;
     let samples = tauri::async_runtime::spawn_blocking(move || {
         let (samples, rate, channels) = decode_audio(bytes)?;
-        let samples = audio::to_model_input(&samples, channels, rate)?;
-        Ok::<_, AppError>(audio::trim_silence(&samples).to_vec())
+        audio::to_model_input(&samples, channels, rate)
     })
     .await
     .map_err(|error| AppError::Voice(error.to_string()))??;
+    words(app, samples).await
+}
+
+/// One piece of a phone's live microphone: `data` is base64 16-bit PCM at
+/// `rate` (16 kHz unless said), `seq` counts the pieces from 0, `end` marks the
+/// last and `cancel` drops the take. Phrases are transcribed as their pauses
+/// arrive (voice/live.rs), so when the phone asks for the words (`voiceStream`
+/// in `transcribe` or `bot_send`) only the last one is left.
+fn voice_stream(app: &AppHandle, a: &Value) -> Result<Value, AppError> {
+    let id: String = get(a, "id")?;
+    if a["cancel"].as_bool().unwrap_or(false) {
+        live::cancel(&id);
+        return Ok(json!({ "ok": true }));
+    }
+    let seq: u64 = get(a, "seq")?;
+    let rate = a["rate"]
+        .as_u64()
+        .map_or(audio::TARGET_RATE, |rate| rate as u32);
+    let bytes = STANDARD
+        .decode(a["data"].as_str().unwrap_or_default())
+        .map_err(|_| AppError::Voice("The recording arrived damaged".into()))?;
+    let pcm: Vec<f32> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.0)
+        .collect();
+    let samples = audio::to_model_input(&pcm, 1, rate)?;
+    if seq == 0 {
+        warm(app);
+    }
+    if let Some(phrase) = live::push(&id, seq, samples, a["end"].as_bool().unwrap_or(false))
+        .map_err(AppError::Voice)?
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut phrase = phrase;
+            loop {
+                let heard = words(&app, phrase).await.map_err(|error| error.to_string());
+                match live::finished(&id, heard) {
+                    Some(next) => phrase = next,
+                    None => break,
+                }
+            }
+        });
+    }
+    Ok(json!({ "ok": true }))
+}
+
+/// The whole of a live take's words, once its last piece is in: the phrases
+/// already heard, then the rest. The phone asks right after sending the last
+/// piece, so this waits for it (and for a phrase still being transcribed).
+async fn stream_words(app: &AppHandle, id: &str) -> Result<String, AppError> {
+    let started = std::time::Instant::now();
+    loop {
+        match live::take(id) {
+            live::State::Ready { mut texts, rest } => {
+                let last = words(app, rest).await?;
+                texts.push(last);
+                return Ok(live::join(&texts));
+            }
+            live::State::Failed(error) => return Err(AppError::Voice(error)),
+            live::State::Missing => {
+                return Err(AppError::Voice(
+                    "That recording did not reach NovaDesk; try again".into(),
+                ))
+            }
+            live::State::Waiting if started.elapsed() > STREAM_WAIT => {
+                live::cancel(id);
+                return Err(AppError::Voice(
+                    "The end of the recording did not arrive; try again".into(),
+                ));
+            }
+            live::State::Waiting => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    }
+}
+
+/// 16 kHz mono speech to words, by the model or service chosen in NovaDesk
+/// Settings, Voice, with the quiet before and after it cut off first.
+async fn words(app: &AppHandle, samples: Vec<f32>) -> Result<String, AppError> {
+    let samples = audio::trim_silence(&samples).to_vec();
     if samples.is_empty() {
         return Ok(String::new()); // the caller says nothing was heard
     }
@@ -586,6 +683,18 @@ fn keep(store: &Mutex<Vec<(String, String)>>, key: String, data: String) {
     kept.push((key, data));
     let excess = kept.len().saturating_sub(KEPT);
     kept.drain(..excess);
+}
+
+/// The phone's recording as base64: sent inline as `audioData` (a short one,
+/// which saves the upload's round trip) or uploaded first and named by `audio`.
+fn recording(a: &Value) -> Result<Option<String>, AppError> {
+    if let Some(data) = a["audioData"].as_str() {
+        return Ok(Some(data.to_owned()));
+    }
+    a["audio"]
+        .as_str()
+        .map(|key| take(&UPLOADS, key))
+        .transpose()
 }
 
 fn take(store: &Mutex<Vec<(String, String)>>, key: &str) -> Result<String, AppError> {

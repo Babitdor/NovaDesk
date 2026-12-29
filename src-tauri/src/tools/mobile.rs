@@ -255,8 +255,10 @@ async fn reply(call: &Value, app: &AppHandle, state: &AppState) -> Value {
             id,
             json!({
                 "serverInfo": { "name": "nova-desktop", "version": env!("CARGO_PKG_VERSION") },
-                // NovaConnect shows its Bots tab when this is set (bots/phone.rs).
-                "capabilities": { "bots": 1 },
+                // NovaConnect shows its Bots tab when `bots` is set (bots/phone.rs);
+                // `inlineAudio`: a short recording may come inside the call that uses it;
+                // `voiceStream`: the microphone may stream in while the person talks.
+                "capabilities": { "bots": 1, "inlineAudio": 1, "voiceStream": 1 },
             }),
         ),
         Some("tools/call") => {
